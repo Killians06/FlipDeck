@@ -4,20 +4,6 @@ Un mini Stream Deck sur **Logitech Flight Instrument Panel**, réécrit en **Rus
 
 Les 6 boutons S1 à S6 deviennent des touches programmables, les deux molettes servent à naviguer et régler le volume, et une page Discord pilote le volume de chaque personne de ton salon vocal. L'interface affiche en direct l'écran exact que le FIP va afficher.
 
-## Ce qui change par rapport à FipDeck (C#)
-
-| | FipDeck (C#) | FlipDeck (Rust) |
-|---|---|---|
-| Configuration | `config.json` édité à la main | Éditeur visuel, enregistrement automatique (le JSON reste éditable à la main) |
-| Aperçu | Aucun | Aperçu en direct de l'écran du FIP, rendu par le même moteur que le vrai |
-| Raccourcis | Tapés en texte | Enregistrés au clavier (ou saisis à la main) |
-| Icônes | PNG copiés à la main dans `icons/` | Import depuis l'interface (PNG, JPG, ICO, WebP), redimensionnées automatiquement |
-| Discord | Page sur le FIP | Page sur le FIP + panneau de contrôle dans l'appli (volumes, micro, sourdine) |
-| Démarrage avec Windows | Raccourci à placer dans `shell:startup` | Interrupteur dans les Réglages |
-| Rendu | GDI+ | tiny-skia + police Inter intégrée |
-
-Tout le reste est repris à l'identique : types d'action, masques des boutons, LED, branchement à chaud de plusieurs FIP, protocole RPC Discord et jeton OAuth2.
-
 ### Flèches PAGE du FIP
 
 Par défaut, les flèches PAGE (entre les deux molettes) font défiler les pages de FlipDeck et n'affichent plus les écrans Saitek. Pour y arriver, FlipDeck enregistre trois pages DirectOutput : la sienne au centre, entre deux pages « sentinelles » qui affichent déjà la page précédente et la suivante. Quand une flèche active une sentinelle, FlipDeck change de page puis se recentre. Si une autre page prend quand même la main, FlipDeck la reprend après un quart de seconde.
