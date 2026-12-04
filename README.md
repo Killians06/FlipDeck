@@ -65,37 +65,6 @@ L'installeur ne demande pas les droits administrateur pour FlipDeck lui-même : 
 
 Si le téléchargement échoue, il propose d'ouvrir la page Logitech. En installation silencieuse (`/S`), aucune question n'est posée. Le script est dans `src-tauri\windows\hooks.nsh`.
 
-## Publier une version
-
-Les releases sont construites par GitHub Actions (`.github/workflows/release.yml`) quand on pousse un tag `vX.Y.Z` :
-
-```powershell
-npm run set-version -- 0.2.0     # met la version dans package.json, tauri.conf.json et Cargo.toml
-git commit -am "FlipDeck 0.2.0"
-git tag v0.2.0
-git push
-git push origin v0.2.0
-```
-
-Le workflow vérifie que le tag correspond à la version, compile sous Windows et publie la release. On y trouve l'installeur `FlipDeck_0.2.0_x64-setup.exe`, sa signature, et le fichier `latest.json` que FlipDeck consulte pour se mettre à jour. Le workflow `ci.yml` vérifie aussi la compilation et les tests à chaque push sur `main`.
-
-### Mise à jour automatique
-
-Dans **Réglages → Mises à jour**, trois modes :
-
-- **Automatiques** : FlipDeck installe la nouvelle version et redémarre tout seul.
-- **Me demander** (par défaut) : un bouton apparaît dans la barre du haut et dans les Réglages.
-- **Désactivées** : aucune vérification.
-
-La vérification a lieu au démarrage puis toutes les 6 heures, car FlipDeck reste ouvert dans la zone de notification.
-
-Les mises à jour sont signées. La clé publique est dans `tauri.conf.json` (`plugins.updater.pubkey`). La clé privée reste sur ton PC dans `.signing\` (ignoré par git) et dans les secrets GitHub du dépôt :
-
-- `TAURI_SIGNING_PRIVATE_KEY` : le contenu du fichier `.signing\flipdeck.key`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` : son mot de passe
-
-Si tu perds la clé privée, les versions déjà installées ne pourront plus se mettre à jour automatiquement : il faudra réinstaller à la main.
-
 ## Utilisation
 
 - **Deck** : choisis une page à gauche, clique sur une touche S1 à S6 (ou directement sur l'écran), puis règle le libellé, la couleur, l'icône et l'action à droite. **Tester l'action** l'exécute tout de suite. **Afficher sur le FIP** bascule le vrai FIP sur cette page.

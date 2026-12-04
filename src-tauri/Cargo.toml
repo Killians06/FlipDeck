@@ -1,6 +1,6 @@
 [package]
 name = "flipdeck"
-version = "0.1.0"
+version = "0.1.1"
 description = "Mini Stream Deck sur Logitech Flight Instrument Panel"
 authors = ["Killians"]
 edition = "2021"
