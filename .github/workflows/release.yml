@@ -1,0 +1,60 @@
+# Publie une release GitHub quand on pousse un tag vX.Y.Z :
+# installeur Windows signé pour la mise à jour automatique + latest.json lu par FlipDeck.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Vérifier que le tag correspond à la version de l'appli
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            Write-Error "Le tag ${{ github.ref_name }} ne correspond pas à la version v$version de tauri.conf.json (lance npm run set-version -- X.Y.Z)."
+            exit 1
+          }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: FlipDeck v__VERSION__
+          releaseBody: |
+            Télécharge **FlipDeck_x.y.z_x64-setup.exe** ci-dessous et lance-le.
+            L'installeur vérifie la présence du driver Logitech du Flight Instrument Panel et propose de l'installer s'il manque.
+            Si FlipDeck est déjà installé, il se met à jour tout seul (Réglages → Mises à jour).
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

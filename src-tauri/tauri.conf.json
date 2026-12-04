@@ -1,0 +1,72 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FlipDeck",
+  "version": "0.1.0",
+  "identifier": "fr.killians.flipdeck",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "FlipDeck",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1040,
+        "minHeight": 660,
+        "visible": false,
+        "decorations": false,
+        "dragDropEnabled": false,
+        "transparent": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: asset:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "languages": [
+          "French"
+        ],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    },
+    "publisher": "Killians",
+    "shortDescription": "Mini Stream Deck sur Logitech Flight Instrument Panel",
+    "longDescription": "FlipDeck transforme le Logitech Flight Instrument Panel en mini Stream Deck : 6 boutons programmables par page, molettes, et une page Discord pour régler le volume de chaque personne.",
+    "copyright": "© 2026 Killians",
+    "category": "Utility",
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ2RTNDQzIyQjBBODE2QjIKUldTeUZxaXdJc3pqMXNzVTY0ZzZ6YmpPRmF1TmpCVjRteGRySXVYSDVHdDlhWCs4bS9VTThIMloK",
+      "endpoints": [
+        "https://github.com/Killians06/FlipDeck/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

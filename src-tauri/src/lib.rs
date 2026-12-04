@@ -1,0 +1,460 @@
+//! FlipDeck — un mini Stream Deck sur Logitech Flight Instrument Panel.
+
+mod config;
+mod directoutput;
+mod discord;
+mod voice;
+mod engine;
+mod input;
+mod logger;
+mod render;
+
+use base64::Engine as _;
+use config::{Action, DeckConfig};
+use discord::{DiscordService, DiscordSnapshot};
+use engine::{EngineStatus, Msg};
+use parking_lot::{Mutex, RwLock};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Sender};
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+
+pub struct Paths {
+    pub dir: PathBuf,
+    pub config_file: PathBuf,
+    pub icons_dir: PathBuf,
+    pub token_file: PathBuf,
+    pub log_file: PathBuf,
+}
+
+pub struct Shared {
+    pub app: AppHandle,
+    pub config: RwLock<Arc<DeckConfig>>,
+    pub paths: Paths,
+    pub discord: DiscordService,
+    pub status: RwLock<EngineStatus>,
+    pub tx: Sender<Msg>,
+    preview: Mutex<render::Renderer>,
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
+}
+
+type S<'a> = State<'a, Arc<Shared>>;
+
+// ───────────────────────── Config ─────────────────────────
+
+fn apply_config(shared: &Arc<Shared>, cfg: DeckConfig, notify_ui: bool) {
+    *shared.config.write() = Arc::new(cfg.clone());
+    shared.discord.configure(&cfg.discord);
+    shared.preview.lock().clear_icons();
+    let _ = shared.tx.send(Msg::ConfigChanged);
+    if notify_ui {
+        let _ = shared.app.emit("config-reloaded", cfg);
+    }
+}
+
+fn reload_from_disk(shared: &Arc<Shared>) {
+    match DeckConfig::load(&shared.paths.config_file) {
+        Ok(c) => {
+            if **shared.config.read() != c {
+                log::info!("Config rechargée : {} page(s)", c.pages.len());
+                apply_config(shared, c, true);
+            }
+        }
+        Err(e) => {
+            log::warn!("config.json non rechargé : {e:#}");
+            let _ = shared.app.emit("config-error", format!("{e:#}"));
+        }
+    }
+}
+
+fn watch_config(shared: &Arc<Shared>) {
+    use notify::{RecursiveMode, Watcher};
+    let (tx, rx) = mpsc::channel::<()>();
+    let file_name = shared.paths.config_file.file_name().map(|s| s.to_os_string());
+    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if let Ok(ev) = res {
+            if ev.paths.iter().any(|p| p.file_name().map(|s| s.to_os_string()) == file_name) {
+                let _ = tx.send(());
+            }
+        }
+    });
+    let mut watcher = match watcher {
+        Ok(w) => w,
+        Err(e) => {
+            log::warn!("Surveillance de config.json impossible : {e}");
+            return;
+        }
+    };
+    if let Err(e) = watcher.watch(&shared.paths.dir, RecursiveMode::NonRecursive) {
+        log::warn!("Surveillance de config.json impossible : {e}");
+        return;
+    }
+    *shared.watcher.lock() = Some(watcher);
+    let s = shared.clone();
+    std::thread::spawn(move || {
+        // Anti-rebond : on attend 300 ms de calme après la dernière modification.
+        while rx.recv().is_ok() {
+            while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+            reload_from_disk(&s);
+        }
+    });
+}
+
+// ───────────────────────── Commandes ─────────────────────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusPayload {
+    engine: EngineStatus,
+    discord: DiscordSnapshot,
+    config_dir: String,
+    version: String,
+}
+
+#[tauri::command]
+fn get_config(s: S) -> DeckConfig {
+    (**s.config.read()).clone()
+}
+
+#[tauri::command]
+fn save_config(s: S, config: DeckConfig) -> Result<DeckConfig, String> {
+    let mut cfg = config;
+    cfg.normalize();
+    cfg.save(&s.paths.config_file).map_err(|e| format!("{e:#}"))?;
+    apply_config(&s, cfg.clone(), false);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn reset_config(s: S) -> Result<DeckConfig, String> {
+    save_config(s, DeckConfig::default_config())
+}
+
+#[tauri::command]
+fn import_config(s: S, path: String) -> Result<DeckConfig, String> {
+    let cfg = DeckConfig::load(std::path::Path::new(&path)).map_err(|e| format!("Fichier illisible : {e:#}"))?;
+    // Les icônes de l'ancien FipDeck sont à côté de son config.json : on les récupère.
+    if let Some(dir) = std::path::Path::new(&path).parent().map(|d| d.join("icons")) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().map_or(false, |x| x.eq_ignore_ascii_case("png")) {
+                    let _ = std::fs::copy(&p, s.paths.icons_dir.join(e.file_name()));
+                }
+            }
+        }
+    }
+    log::info!("Config importée depuis {path}");
+    save_config(s, cfg)
+}
+
+#[tauri::command]
+fn export_config(s: S, path: String) -> Result<(), String> {
+    s.config.read().save(std::path::Path::new(&path)).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn get_status(s: S) -> StatusPayload {
+    StatusPayload {
+        engine: s.status.read().clone(),
+        discord: (*s.discord.snapshot()).clone(),
+        config_dir: s.paths.dir.display().to_string(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    }
+}
+
+/// Aperçu de l'écran du FIP pour une config (éventuellement non enregistrée).
+#[tauri::command]
+fn render_preview(s: S, config: DeckConfig, page: usize, highlight: Option<usize>, pressed: Option<usize>) -> String {
+    let mut cfg = config;
+    cfg.normalize();
+    let snap = s.discord.snapshot();
+    let selected = snap.members.first().map(|m| m.id.clone());
+    let (pm, _) = s.preview.lock().render(&render::Frame {
+        cfg: &cfg,
+        page_index: page.min(cfg.pages.len() - 1),
+        pressed_row: pressed,
+        discord: &snap,
+        selected_member: selected.as_deref(),
+        highlight_row: highlight,
+    });
+    let png = pm.encode_png().unwrap_or_default();
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+#[tauri::command]
+fn test_action(s: S, action: Action) -> Result<(), String> {
+    if let Action::Keys { keys } = &action {
+        input::parse_combo(keys).map_err(|e| e.to_string())?;
+    }
+    engine::run_action(&s, &action, None);
+    Ok(())
+}
+
+/// Affiche une page sur tous les FIP branchés.
+#[tauri::command]
+fn show_page(s: S, page: usize) {
+    let _ = s.tx.send(Msg::GoToPage(None, (page + 1).to_string()));
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IconInfo {
+    name: String,
+    data_url: String,
+}
+
+#[tauri::command]
+fn list_icons(s: S) -> Vec<IconInfo> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(&s.paths.icons_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.extension().map_or(false, |x| x.eq_ignore_ascii_case("png")) {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&p) {
+                out.push(IconInfo {
+                    name: e.file_name().to_string_lossy().into(),
+                    data_url: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)),
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+#[tauri::command]
+fn import_icon(s: S, path: String) -> Result<String, String> {
+    let src = PathBuf::from(&path);
+    let img = image::open(&src).map_err(|e| format!("Image illisible : {e}"))?;
+    // On normalise en PNG carré de 96 px max.
+    let img = img.thumbnail(96, 96);
+    let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "icone".into());
+    let clean: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    let mut name = format!("{clean}.png");
+    let mut n = 2;
+    while s.paths.icons_dir.join(&name).exists() {
+        name = format!("{clean}-{n}.png");
+        n += 1;
+    }
+    img.save(s.paths.icons_dir.join(&name)).map_err(|e| e.to_string())?;
+    s.preview.lock().clear_icons();
+    Ok(name)
+}
+
+#[tauri::command]
+fn delete_icon(s: S, name: String) -> Result<(), String> {
+    let p = s.paths.icons_dir.join(&name);
+    if p.parent() != Some(s.paths.icons_dir.as_path()) {
+        return Err("nom invalide".into());
+    }
+    std::fs::remove_file(p).map_err(|e| e.to_string())?;
+    s.preview.lock().clear_icons();
+    let _ = s.tx.send(Msg::ConfigChanged);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_logs() -> Vec<logger::LogLine> {
+    logger::recent()
+}
+
+#[tauri::command]
+fn open_config_dir(s: S) -> Result<(), String> {
+    input::shell_open(&s.paths.dir.display().to_string(), "").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("URL refusée".into());
+    }
+    input::shell_open(&url, "").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn discord_set_volume(s: S, user_id: String, volume: i32) {
+    s.discord.set_volume(&user_id, volume);
+}
+
+#[tauri::command]
+fn discord_toggle_user_mute(s: S, user_id: String) {
+    s.discord.toggle_user_mute(&user_id);
+}
+
+#[tauri::command]
+fn discord_toggle(s: S, what: String) {
+    match what.as_str() {
+        "mute" => s.discord.toggle_self_mute(),
+        "deaf" => s.discord.toggle_self_deaf(),
+        _ => {}
+    }
+}
+
+#[tauri::command]
+fn discord_reset_auth(s: S) {
+    s.discord.reset_auth();
+}
+
+// ───────────────────────── Application ─────────────────────────
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Ouvrir FlipDeck", true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload", "Recharger la config", true, None::<&str>)?;
+    let folder = MenuItem::with_id(app, "folder", "Ouvrir le dossier", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quitter", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&open, &reload, &folder, &sep, &quit])?;
+
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("FlipDeck")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, ev| {
+            let shared = app.state::<Arc<Shared>>().inner().clone();
+            match ev.id().as_ref() {
+                "open" => show_main(app),
+                "reload" => reload_from_disk(&shared),
+                "folder" => {
+                    let _ = input::shell_open(&shared.paths.dir.display().to_string(), "");
+                }
+                "quit" => {
+                    let _ = shared.tx.send(Msg::Shutdown);
+                    shared.discord.stop();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, ev| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let debug = args.iter().any(|a| a == "--debug");
+    let minimized = args.iter().any(|a| a == "--minimized");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .setup(move |app| {
+            let dir = app.path().app_config_dir()?;
+            let paths = Paths {
+                config_file: dir.join("config.json"),
+                icons_dir: dir.join("icons"),
+                token_file: dir.join("discord_token.json"),
+                log_file: dir.join("flipdeck.log"),
+                dir,
+            };
+            std::fs::create_dir_all(&paths.icons_dir)?;
+            logger::init(paths.log_file.clone(), debug);
+            logger::attach(app.handle().clone());
+            log::info!("FlipDeck {} — dossier {}", env!("CARGO_PKG_VERSION"), paths.dir.display());
+
+            let config = if paths.config_file.exists() {
+                DeckConfig::load(&paths.config_file).unwrap_or_else(|e| {
+                    log::error!("config.json invalide ({e:#}), config par défaut utilisée");
+                    let bak = paths.config_file.with_extension("json.invalide");
+                    let _ = std::fs::copy(&paths.config_file, bak);
+                    DeckConfig::default_config()
+                })
+            } else {
+                let c = DeckConfig::default_config();
+                let _ = c.save(&paths.config_file);
+                c
+            };
+            log::info!("Config chargée : {} page(s)", config.pages.len());
+
+            let (tx, rx) = mpsc::channel();
+            let discord = {
+                let (tx, app) = (tx.clone(), app.handle().clone());
+                let token = paths.token_file.clone();
+                // Le service n'existe pas encore quand la closure est créée : l'instantané est relu via l'état.
+                DiscordService::new(token, move || {
+                    let _ = tx.send(Msg::DiscordChanged);
+                    if let Some(s) = app.try_state::<Arc<Shared>>() {
+                        let _ = app.emit("discord", (*s.discord.snapshot()).clone());
+                    }
+                })
+            };
+
+            let shared = Arc::new(Shared {
+                app: app.handle().clone(),
+                config: RwLock::new(Arc::new(config.clone())),
+                preview: Mutex::new(render::Renderer::new(paths.icons_dir.clone())),
+                paths,
+                discord,
+                status: RwLock::new(EngineStatus::default()),
+                tx,
+                watcher: Mutex::new(None),
+            });
+            app.manage(shared.clone());
+
+            shared.discord.configure(&config.discord);
+            engine::spawn(shared.clone(), rx);
+            watch_config(&shared);
+            build_tray(app)?;
+
+            if !minimized {
+                show_main(app.handle());
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Fermer la fenêtre la cache : FlipDeck continue dans la zone de notification.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            reset_config,
+            import_config,
+            export_config,
+            get_status,
+            render_preview,
+            test_action,
+            show_page,
+            list_icons,
+            import_icon,
+            delete_icon,
+            get_logs,
+            open_config_dir,
+            open_url,
+            discord_reset_auth,
+            discord_set_volume,
+            discord_toggle_user_mute,
+            discord_toggle,
+        ])
+        .run(tauri::generate_context!())
+        .expect("erreur au lancement de FlipDeck");
+}

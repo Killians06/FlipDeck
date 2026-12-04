@@ -1,0 +1,59 @@
+{
+  "pages": [
+    {
+      "name": "Médias",
+      "buttons": [
+        { "label": "Lecture / Pause", "color": "#1DB954", "action": { "type": "media", "media": "playpause" } },
+        { "label": "Piste suivante", "color": "#1DB954", "action": { "type": "media", "media": "next" } },
+        { "label": "Piste précédente", "color": "#1DB954", "action": { "type": "media", "media": "prev" } },
+        { "label": "Muet", "color": "#F2555A", "action": { "type": "media", "media": "mute" } },
+        { "label": "Mixeur de volume", "color": "#8E8EF0", "action": { "type": "run", "path": "sndvol.exe" } },
+        { "label": "Page suivante", "color": "#6E7480", "action": { "type": "page", "target": "next" } }
+      ]
+    },
+    {
+      "name": "Discord",
+      "type": "discord",
+      "buttons": [
+        {}, {}, {}, {},
+        { "label": "Mon micro", "color": "#F23F43", "action": { "type": "discord", "command": "mute" } },
+        { "label": "Page suivante", "color": "#6E7480", "action": { "type": "page", "target": "next" } }
+      ]
+    },
+    {
+      "name": "Bureau",
+      "buttons": [
+        { "label": "Afficher le bureau", "color": "#7C5CFF", "action": { "type": "keys", "keys": "WIN+D" } },
+        { "label": "Capture d'écran", "color": "#7C5CFF", "action": { "type": "keys", "keys": "WIN+SHIFT+S" } },
+        { "label": "Explorateur", "color": "#7C5CFF", "action": { "type": "keys", "keys": "WIN+E" } },
+        { "label": "Gestionnaire tâches", "color": "#F5A524", "action": { "type": "keys", "keys": "CTRL+SHIFT+ESC" } },
+        { "label": "Verrouiller", "color": "#F2555A", "action": { "type": "keys", "keys": "WIN+L" } },
+        { "label": "Page suivante", "color": "#6E7480", "action": { "type": "page", "target": "next" } }
+      ]
+    },
+    {
+      "name": "Dev",
+      "buttons": [
+        { "label": "Terminal", "color": "#3B9CFF", "action": { "type": "run", "path": "wt.exe" } },
+        { "label": "Bloc-notes", "color": "#3B9CFF", "action": { "type": "run", "path": "notepad.exe" } },
+        { "label": "GitHub", "color": "#A0A6B0", "action": { "type": "url", "url": "https://github.com" } },
+        { "label": "Dossier source", "color": "#00979D", "action": { "type": "run", "path": "%USERPROFILE%\\source" } },
+        { "label": "Signature mail", "color": "#E879F9", "action": { "type": "text", "text": "Cordialement,\nKillians" } },
+        { "label": "Page suivante", "color": "#6E7480", "action": { "type": "page", "target": "next" } }
+      ]
+    }
+  ],
+  "knobs": {
+    "left": {
+      "clockwise": { "type": "page", "target": "next" },
+      "counterClockwise": { "type": "page", "target": "prev" }
+    },
+    "right": {
+      "clockwise": { "type": "media", "media": "volup" },
+      "counterClockwise": { "type": "media", "media": "voldown" }
+    }
+  },
+  "discord": { "clientId": "", "clientSecret": "", "redirectUri": "http://localhost", "volumeStep": 5 },
+  "display": { "accent": "#7C5CFF", "showStrip": true, "arrows": "pages" },
+  "updates": { "mode": "ask" }
+}
