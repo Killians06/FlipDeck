@@ -53,8 +53,9 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
+# LTO « thin » : presque aussi compact que la LTO complète, mais l'édition des liens
+# est parallélisée (build de release nettement plus rapide).
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = "s"
 strip = true

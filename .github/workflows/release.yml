@@ -37,9 +37,13 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Reprend le cache rempli par le workflow CI sur main (les caches des tags
+      # ne sont pas réutilisables d'une release à l'autre, inutile d'en enregistrer).
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+          shared-key: release
+          save-if: false
 
       - run: npm ci
 

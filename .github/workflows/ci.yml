@@ -1,13 +1,21 @@
-# Vérifie que l'appli compile et que les tests passent à chaque push sur main et dans les pull requests.
+# À chaque push sur main : vérifie l'appli, lance les tests, et compile en mode release.
+# Le build release sert aussi à remplir le cache Rust : GitHub ne partage avec les tags que les
+# caches de la branche main, donc c'est lui qui accélère les builds de release.yml.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md"]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
+  build:
+    name: Build release (prépare le cache des releases)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,17 +26,41 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
+          shared-key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: npm ci
       - run: npm run check
+      # Même compilation que la release, sans l'installeur (donc sans clé de signature).
+      - run: npx tauri build --no-bundle
+
+  tests:
+    name: Tests Rust
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Le frontend compilé doit exister pour que l'appli Rust compile.
+      - run: npm ci
       - run: npm run build
 
-      - name: Tests Rust
+      - name: cargo test
         working-directory: src-tauri
         run: cargo test --lib
