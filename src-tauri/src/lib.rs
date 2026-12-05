@@ -39,6 +39,7 @@ pub struct Shared {
     pub tx: Sender<Msg>,
     preview: Mutex<render::Renderer>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    engine: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 type S<'a> = State<'a, Arc<Shared>>;
@@ -325,6 +326,33 @@ fn show_main(app: &AppHandle) {
     let _ = w.set_focus();
 }
 
+/// Arrêt complet, dans l'ordre : Discord, moteur du FIP (DirectOutput), icône de notification.
+/// Le processus est ensuite terminé franchement : sinon le déchargement de DirectOutput.dll
+/// peut rester bloqué et laisser un processus fantôme (qui empêche aussi l'instance unique).
+fn quit_app(app: &AppHandle, shared: &Arc<Shared>) {
+    log::info!("Arrêt demandé");
+    shared.discord.stop();
+    let _ = shared.tx.send(Msg::Shutdown);
+    if let Some(handle) = shared.engine.lock().take() {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = handle.join();
+            let _ = tx.send(());
+        });
+        if rx.recv_timeout(std::time::Duration::from_secs(3)).is_err() {
+            log::warn!("Le moteur du FIP ne s'est pas arrêté à temps");
+        }
+    }
+    log::info!("Arrêt normal");
+    app.cleanup_before_exit();
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    app.exit(0);
+}
+
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Ouvrir FlipDeck", true, None::<&str>)?;
     let reload = MenuItem::with_id(app, "reload", "Recharger la config", true, None::<&str>)?;
@@ -345,12 +373,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 "folder" => {
                     let _ = input::shell_open(&shared.paths.dir.display().to_string(), "");
                 }
-                "quit" => {
-                    let _ = shared.tx.send(Msg::Shutdown);
-                    shared.discord.stop();
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                    app.exit(0);
-                }
+                "quit" => quit_app(app, &shared),
                 _ => {}
             }
         })
@@ -428,11 +451,12 @@ pub fn run() {
                 status: RwLock::new(EngineStatus::default()),
                 tx,
                 watcher: Mutex::new(None),
+                engine: Mutex::new(None),
             });
             app.manage(shared.clone());
 
             shared.discord.configure(&config.discord);
-            engine::spawn(shared.clone(), rx);
+            *shared.engine.lock() = Some(engine::spawn(shared.clone(), rx));
             watch_config(&shared);
             build_tray(app)?;
 

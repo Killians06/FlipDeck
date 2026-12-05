@@ -100,7 +100,7 @@ struct Engine {
     discord_dirty: bool,
 }
 
-pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) {
+pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("flipdeck-engine".into())
         .spawn(move || {
@@ -125,7 +125,7 @@ pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) {
             }
             e.shutdown();
         })
-        .expect("thread moteur");
+        .expect("thread moteur")
 }
 
 impl Engine {
@@ -177,15 +177,12 @@ impl Engine {
         }
     }
 
+    /// Arrêt : DirectOutput_Deinitialize retire toutes nos pages d'un coup
+    /// (les retirer une à une prendrait près d'une seconde).
     fn shutdown(&mut self) {
-        for (d, p) in &self.panels {
-            remove_pages(*d, p.capture, p.bank);
-            for pg in &p.to_remove {
-                dout::remove_page(*d, *pg);
-            }
-        }
         self.panels.clear();
         if self.initialized {
+            log::info!("DirectOutput : arrêt");
             dout::deinit();
         }
     }
