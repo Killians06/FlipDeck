@@ -1,113 +1,166 @@
+<div align="center">
+
+<img src="app-icon/icon.png" width="96" alt="">
+
 # FlipDeck
 
-Un mini Stream Deck sur **Logitech Flight Instrument Panel**, réécrit en **Rust (Tauri 2)** avec une interface **Svelte 5 + Tailwind 4**.
+**Ton Logitech Flight Instrument Panel devient un Stream Deck.**
 
-Les 6 boutons S1 à S6 deviennent des touches programmables, les deux molettes servent à naviguer et régler le volume, et une page Discord pilote le volume de chaque personne de ton salon vocal. L'interface affiche en direct l'écran exact que le FIP va afficher.
+Six touches programmables par page, deux molettes, le volume de chacun sur Discord,
+les infos de ton PC en direct, et autant de FIP que tu veux.
 
-### Flèches PAGE du FIP
+[![Dernière version](https://img.shields.io/github/v/release/Killians06/FlipDeck?label=version&color=7c5cff)](https://github.com/Killians06/FlipDeck/releases/latest)
+[![CI](https://github.com/Killians06/FlipDeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Killians06/FlipDeck/actions/workflows/ci.yml)
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Rust + Tauri 2](https://img.shields.io/badge/Rust-Tauri%202-dea584)
 
-Par défaut, les flèches PAGE (entre les deux molettes) font défiler les pages de FlipDeck et n'affichent plus les écrans Saitek. Pour y arriver, FlipDeck enregistre trois pages DirectOutput : la sienne au centre, entre deux pages « sentinelles » qui affichent déjà la page précédente et la suivante. Quand une flèche active une sentinelle, FlipDeck change de page puis se recentre. Si une autre page prend quand même la main, FlipDeck la reprend après un quart de seconde.
+[**Télécharger FlipDeck**](https://github.com/Killians06/FlipDeck/releases/latest)
 
-Dans **Réglages → Flèches PAGE du FIP** :
-- **FlipDeck** : comportement par défaut.
-- **Inversées** : si haut et bas sont inversés sur ton FIP.
-- **Driver** : l'ancien comportement, où les flèches restent libres pour les autres applis (simulateur, écrans Saitek).
+<img src="docs/screenshots/editeur.png" alt="L'éditeur de FlipDeck : l'aperçu du FIP au centre, les réglages du bouton à droite">
 
-## Prérequis
+</div>
 
-1. **Driver Logitech FIP x64 8.0.134.0** : https://support.logi.com/hc/en-us/articles/360024848713
-2. **Rust** (stable, toolchain MSVC) : https://rustup.rs
-3. **Node.js 20+** : `winget install OpenJS.NodeJS.LTS`
-4. **Outils de build Visual Studio** (C++) et **WebView2** (déjà présent sur Windows 10/11). Voir https://v2.tauri.app/start/prerequisites/
+## Sur l'écran du FIP
 
-## Lancer en développement
+<img src="docs/screenshots/ecrans-fip.png" alt="Quatre pages affichées sur le FIP : Médias, Discord, Système et Dev">
 
-```powershell
-cd FLIPDECK
-npm install
-npm run tauri dev
-```
+Chaque ligne de l'écran correspond à un bouton S1 à S6. Les LED des boutons s'allument quand ils ont une fonction, et la bande de droite rappelle le nom de la page et ta position.
 
-Pour voir les masques bruts des boutons dans le journal :
+## Fonctionnalités
 
-```powershell
-npm run debug
-```
+- **Éditeur visuel** : l'aperçu au centre est l'écran exact que le FIP va afficher, rendu par le même moteur. Tout s'enregistre automatiquement.
+- **8 types d'action** : raccourci clavier (enregistré en appuyant sur les touches), média, lancer un programme ou un dossier, ouvrir un lien, taper un texte, changer de page, macro (suite d'actions), commande Discord.
+- **Plusieurs FIP** : chacun a ses pages, reconnu par son numéro de série quel que soit le port USB. Un bouton peut changer la page d'un autre FIP.
+- **Infos système** : CPU, RAM, GPU, VRAM, réseau, disque et heure, avec la courbe de la dernière minute.
+- **Page Discord** : les personnes de ton salon vocal, qui parle, et le volume de chacun réglable à la molette.
+- **Flèches PAGE** : elles font défiler tes pages, sans jamais repasser par les écrans Saitek.
+- **Discret** : FlipDeck vit dans la zone de notification, démarre avec Windows si tu veux, et se met à jour tout seul.
 
-## Construire l'exécutable et l'installeur
+## Aperçu
 
-```powershell
-npm run tauri build
-```
+### Des raccourcis en un geste
 
-- Exécutable : `src-tauri\target\release\flipdeck.exe`
-- Installeur : `src-tauri\target\release\bundle\nsis\FlipDeck_0.1.0_x64-setup.exe`
+<img src="docs/screenshots/raccourci.png" alt="Enregistrement d'un raccourci clavier : Win + Shift + S">
 
-L'installeur ne demande pas les droits administrateur pour FlipDeck lui-même : l'appli s'installe dans `%LOCALAPPDATA%\FlipDeck`. À la fin, il vérifie que le driver Logitech du FIP est présent (registre `HKLM\SOFTWARE\Logitech\DirectOutput`, puis `C:\Program Files\Logitech\DirectOutput\DirectOutput.dll`). S'il manque :
+Clique sur la zone pointillée puis appuie sur la combinaison : elle est enregistrée telle quelle. Les modificateurs (Ctrl, Shift, Alt, Win) s'activent aussi d'un clic, et les touches spéciales (F13 à F24, pavé numérique…) se saisissent à la main.
 
-1. il propose de télécharger le driver 8.0.134.0 directement chez Logitech (3 Mo) ;
-2. il lance l'installeur Logitech, qui demande l'autorisation administrateur, et attend qu'il se termine ;
-3. il vérifie que le driver est bien là et prévient s'il faut rebrancher le FIP.
+### Plusieurs FIP, et des boutons qui pilotent les autres
 
-Si le téléchargement échoue, il propose d'ouvrir la page Logitech. En installation silencieuse (`/S`), aucune question n'est posée. Le script est dans `src-tauri\windows\hooks.nsh`.
+<img src="docs/screenshots/multi-fip.png" alt="Deux FIP dans la barre latérale, et une action Page qui vise le FIP « Cockpit »">
+
+Branche un deuxième FIP : il reçoit ses propres pages. Dans ⚙, tu le renommes, tu choisis quel FIP physique il représente, et **Identifier** affiche son nom en grand sur le bon écran. Une action **Page** peut viser ce FIP, un autre, ou tous à la fois.
+
+### Les infos de ton PC
+
+<img src="docs/screenshots/systeme.png" alt="Page Système : CPU, RAM, GPU, VRAM, réseau et heure">
+
+Ajoute une **Page système** depuis le **+** des pages, ou transforme n'importe quelle ligne en info système. La jauge passe à l'orange au-delà de 75 % et au rouge au-delà de 90 %. GPU et VRAM viennent des compteurs de Windows, comme dans le Gestionnaire des tâches : NVIDIA, AMD et Intel sont pris en charge sans rien installer.
+
+### Discord
+
+<img src="docs/screenshots/discord.png" alt="Onglet Discord : les membres du salon vocal et leur volume">
+
+Sur une page Discord du FIP, la molette gauche choisit une personne et la molette droite règle son volume (de 0 à 200 %). L'anneau vert montre qui parle, la pastille rouge qui a coupé son micro. Le même salon se pilote aussi depuis l'onglet Discord de l'appli.
+
+### Réglages et mises à jour
+
+<img src="docs/screenshots/reglages.png" alt="Réglages : couleur d'accent, flèches PAGE, démarrage avec Windows et mises à jour">
+
+Les mises à jour sont publiées ici, sur GitHub, et signées. FlipDeck peut les installer tout seul, te prévenir, ou ne rien faire.
+
+## Installation
+
+1. Télécharge **`FlipDeck_x.y.z_x64-setup.exe`** depuis la [dernière release](https://github.com/Killians06/FlipDeck/releases/latest) et lance-le.
+2. Si le **driver Logitech du Flight Instrument Panel** n'est pas installé, l'installeur propose de le télécharger chez Logitech et l'installe pour toi.
+3. Branche ton ou tes FIP : FlipDeck les détecte à chaud.
+
+FlipDeck s'installe pour ton compte Windows, sans droits administrateur. Seul le driver Logitech les demande.
+
+Fermer la fenêtre ne quitte pas FlipDeck, pour que le FIP continue de fonctionner : il reste dans la zone de notification. Pour l'arrêter, fais un clic droit sur son icône puis **Quitter**.
 
 ## Utilisation
 
-- **Deck** : choisis une page à gauche, clique sur une touche S1 à S6 (ou directement sur l'écran), puis règle le libellé, la couleur, l'icône et l'action à droite. **Tester l'action** l'exécute tout de suite. **Afficher sur le FIP** bascule le vrai FIP sur cette page.
-- La molette gauche de l'aperçu sert à feuilleter les pages : clic pour avancer, clic droit pour reculer, ou molette de la souris.
-- Les pages se réordonnent par glisser-déposer.
-- Fermer la fenêtre ne quitte pas l'appli : FlipDeck reste dans la zone de notification. Pour quitter, passe par le menu de l'icône.
+| Où | Quoi |
+|---|---|
+| Barre latérale, **FIP** | Choisir le FIP à configurer. ⚙ pour le renommer, l'associer ou l'identifier. |
+| Barre latérale, **Pages** | Ajouter (boutons, Discord, système), réordonner par glisser-déposer. |
+| Aperçu | Cliquer sur S1 à S6 ou sur une ligne de l'écran pour la configurer. La molette gauche de l'aperçu feuillette les pages. |
+| Inspecteur, à droite | Libellé, couleur, icône, action. **Tester l'action** l'exécute tout de suite. |
+| **Afficher sur le FIP** | Bascule le vrai FIP sur la page en cours d'édition. |
 
-### Types d'action
+### Molettes
 
-`keys` (raccourci), `media`, `run` (programme, fichier, dossier, avec les variables `%ENV%`), `url`, `text`, `page`, `multi` (macro avec une pause entre les étapes), `discord` (`mute`, `deaf`, `muteuser`).
+Sur une page de boutons, la molette gauche change de page et la molette droite règle le volume de Windows. Les deux se reconfigurent dans **Réglages**, pour chaque FIP. Sur une page Discord, elles choisissent une personne et règlent son volume.
 
-### Reprendre la configuration de l'ancien FipDeck
-
-Dans **Réglages → Importer**, choisis l'ancien `config.json`. Les commentaires sont acceptés, et les icônes du dossier `icons/` voisin sont copiées automatiquement.
-
-## Fichiers
+### Configuration
 
 Tout est rangé dans `%APPDATA%\fr.killians.flipdeck\` :
 
-- `config.json` : la configuration, rechargée automatiquement si tu la modifies à la main
-- `icons\` : les icônes importées
-- `discord_token.json` : le jeton Discord. Supprime-le, ou clique sur **Réinitialiser l'autorisation**, pour révoquer l'accès.
-- `flipdeck.log` : le journal, aussi visible dans l'onglet **Journal**
+- `config.json` : la configuration. Elle reste lisible et modifiable à la main, et FlipDeck la recharge dès qu'elle change.
+- `icons\` : les icônes importées.
+- `discord_token.json` : l'accès à Discord. Supprime-le pour le révoquer.
+- `flipdeck.log` : le journal, aussi visible dans l'onglet **Journal**.
 
-## Page Discord
+**Réglages → Importer** reprend aussi la configuration de l'ancien FipDeck (C#), icônes comprises.
 
-La mise en place est la même qu'avant, mais elle se fait maintenant dans l'onglet **Discord** :
+### Mettre en place la page Discord
 
-1. Crée une application sur https://discord.com/developers/applications.
-2. Copie l'**Application ID**.
-3. Dans l'onglet **OAuth2**, clique sur **Reset Secret**, puis ajoute `http://localhost` dans **Redirects**.
-4. Colle l'ID et le secret dans FlipDeck, puis clique sur **Autoriser** dans la fenêtre que Discord affiche.
+1. Crée une application sur le [portail développeur Discord](https://discord.com/developers/applications) et copie son **Application ID**.
+2. Dans l'onglet **OAuth2** : **Reset Secret**, puis ajoute `http://localhost` dans **Redirects**.
+3. Colle l'ID et le secret dans l'onglet **Discord** de FlipDeck, puis clique sur **Autoriser** dans la fenêtre que Discord affiche.
 
-Il faut le client Discord pour PC (pas la version navigateur). Une seule appli à la fois peut piloter la voix.
+Il faut le client Discord pour PC (pas la version navigateur). Le secret et le jeton restent sur ton PC.
 
-## Architecture
+## Développement
+
+**Prérequis** : Windows 10/11, le driver Logitech FIP, [Rust](https://rustup.rs) (toolchain MSVC), [Node.js](https://nodejs.org) 20+ et les [prérequis Tauri](https://v2.tauri.app/start/prerequisites/).
+
+```powershell
+npm install
+npm run tauri dev      # lance l'appli en mode développement
+npm run debug          # idem, avec les masques bruts des boutons dans le journal
+npm run tauri build    # construit l'installeur dans src-tauri\target\release\bundle\nsis\
+```
+
+### Publier une version
+
+```powershell
+npm run release -- 0.3.0
+```
+
+Cette commande met la version dans `package.json`, `tauri.conf.json` et `Cargo.toml`, crée un commit avec les modifications en cours, pose le tag `v0.3.0` puis pousse le tout. GitHub Actions (`release.yml`) construit alors l'installeur, le signe et publie la release, avec le `latest.json` qui sert aux mises à jour automatiques. Le workflow `ci.yml` vérifie la compilation et les tests à chaque push.
+
+La signature des mises à jour utilise deux secrets du dépôt, `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. La clé privée ne doit jamais être publiée : elle est dans `.signing\`, que git ignore.
+
+### Architecture
 
 ```
 src-tauri/src/
-  lib.rs           Application Tauri : commandes, zone de notification, surveillance de config.json
+  lib.rs           Application Tauri : commandes, zone de notification, association FIP ↔ deck
   engine.rs        Thread moteur : état de chaque FIP, boutons, molettes, pages, actions
-  directoutput.rs  Chargement dynamique de DirectOutput.dll, callbacks du driver
-  render.rs        Dessin de l'écran 320×240 (tiny-skia + ab_glyph), conversion en BGR inversé
+  directoutput.rs  Chargement dynamique de DirectOutput.dll (driver Logitech), callbacks
+  render.rs        Dessin de l'écran 320×240 (tiny-skia + police Inter)
+  metrics.rs       Mesures système (sysinfo, compteurs de performance Windows)
   discord.rs       Client RPC Discord (pipe nommé, OAuth2, salon vocal)
-  voice.rs         État vocal publié et répartition des membres à l'écran
-  input.rs         SendInput (touches, texte Unicode) et ShellExecute
-  config.rs        Modèle de configuration, lecture JSON tolérante
-src/
-  App.svelte, lib/  Interface : Deck, Discord, Réglages, Journal
+  input.rs         Touches, texte Unicode et lancement de programmes
+  config.rs        Modèle de configuration et migration de l'ancien format
+src/               Interface Svelte 5 + Tailwind 4
+src-tauri/windows/hooks.nsh   Vérification du driver Logitech par l'installeur
 ```
 
-Masques des boutons (`engine.rs`) :
+<details>
+<summary>Détails techniques du FIP</summary>
 
-| Contrôle | Masque |
-|---|---|
-| S1 … S6 | `0x20` … `0x400` |
-| Molette droite (horaire / anti-horaire) | `0x2` / `0x4` |
-| Molette gauche (horaire / anti-horaire) | `0x8` / `0x10` |
+- L'écran fait 320×240 en BGR 24 bits, lignes de bas en haut.
+- Masques des boutons : S1 à S6 = `0x20` à `0x400` ; molette droite `0x2` / `0x4` ; molette gauche `0x8` / `0x10`.
+- `DirectOutput_AddPage` prend 3 paramètres (`hDevice, dwPage, dwFlags`), comme dans l'exemple officiel du SDK, et non 4 comme l'indique son en-tête.
+- Les flèches PAGE sont gérées par le driver, qui ne les signale pas aux applis. FlipDeck enregistre donc un anneau de pages qui gardent chacune leur image, pour que la page affichée par une flèche soit toujours une page FlipDeck.
+- Le driver n'accepte une image que sur la page affichée (`E_PAGENOTACTIVE`).
 
-Si une molette tourne dans le mauvais sens, lance l'appli avec `--debug`, regarde les masques dans le journal, puis ajuste les constantes en haut de `engine.rs`.
+</details>
+
+## Crédits
+
+Construit avec [Tauri](https://tauri.app), [Svelte](https://svelte.dev), [Tailwind CSS](https://tailwindcss.com), [tiny-skia](https://github.com/linebender/tiny-skia), [sysinfo](https://github.com/GuillaumeGomez/sysinfo) et la police [Inter](https://rsms.me/inter/) (licence SIL OFL), icônes [Lucide](https://lucide.dev).
+
+FlipDeck n'est ni affilié à Logitech ni approuvé par Logitech. « Flight Instrument Panel » et « Saitek » sont des marques de Logitech.

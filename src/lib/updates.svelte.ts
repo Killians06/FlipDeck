@@ -26,7 +26,7 @@ class Updates {
     if (!isTauri) {
       // Aperçu web : ?mockupdate simule une mise à jour disponible.
       if (location.search.includes("mockupdate")) {
-        this.version = "0.2.0";
+        this.version = "0.3.0";
         this.notes = "Flèches PAGE sans écran noir, page Discord plus réactive.";
         this.phase = "available";
       }

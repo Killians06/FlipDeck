@@ -106,7 +106,7 @@ const mock = {
   discord: {
     status: "ready",
     message: null,
-    userName: "Kadök",
+    userName: "Pilote",
     channelName: "le Bar",
     selfMute: false,
     selfDeaf: false,
@@ -155,7 +155,7 @@ async function mockInvoke(cmd: string, args: Record<string, any> = {}): Promise<
           ],
         },
         discord: mock.discord,
-        configDir: "C:\\Users\\oscos\\AppData\\Roaming\\fr.killians.flipdeck",
+        configDir: "C:\\Users\\pilote\\AppData\\Roaming\\fr.killians.flipdeck",
         version: "0.1.0",
       } satisfies StatusPayload;
     case "render_preview":
@@ -167,7 +167,7 @@ async function mockInvoke(cmd: string, args: Record<string, any> = {}): Promise<
         { time: "21:30:57.865", level: "INFO", message: "DirectOutput_Initialize -> 0x00000000" },
         { time: "21:30:57.868", level: "INFO", message: "Type du périphérique 0x1C98253A2F0 : 3e083cd8-6a37-4a58-80a8-3d6a2c07513e" },
         { time: "21:30:57.980", level: "INFO", message: "FIP ajouté (0x1C98253A2F0)" },
-        { time: "21:30:58.176", level: "INFO", message: "Discord : authentifié en tant que Kadök" },
+        { time: "21:30:58.176", level: "INFO", message: "Discord : authentifié en tant que Pilote" },
         { time: "21:30:58.186", level: "INFO", message: "Discord : salon « le Bar », 4 autre(s) membre(s)" },
         { time: "21:36:05.942", level: "WARN", message: "SetImage -> 0xFF040001" },
       ];
