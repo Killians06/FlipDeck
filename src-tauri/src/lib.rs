@@ -21,7 +21,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 
 pub struct Paths {
     pub dir: PathBuf,
@@ -342,6 +342,46 @@ fn discord_reset_auth(s: S) {
 
 // ───────────────────────── Application ─────────────────────────
 
+// ───────────────────────── Position de la fenêtre ─────────────────────────
+
+/// Fichier où le plugin window-state mémorise la taille et la position de la fenêtre.
+const WINDOW_STATE_FILE: &str = "window-state.json";
+
+fn window_state_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED
+}
+
+/// Écrit la position de la fenêtre sur le disque. Appelé à la fermeture de la fenêtre et en
+/// quittant : FlipDeck termine son processus franchement, le plugin n'aurait pas le temps de le faire.
+fn save_window_position(app: &AppHandle) {
+    use tauri_plugin_window_state::AppHandleExt;
+    if let Err(e) = app.save_window_state(window_state_flags()) {
+        log::warn!("Position de la fenêtre non enregistrée : {e}");
+    }
+}
+
+/// Premier lancement (aucune position mémorisée) : centre la fenêtre sur l'écran où se trouve
+/// la souris. Le centrage automatique de Windows/Tauri peut viser le mauvais écran quand les
+/// écrans n'ont pas la même mise à l'échelle.
+fn center_on_cursor_monitor(w: &tauri::WebviewWindow) {
+    let app = w.app_handle();
+    let (Ok(cursor), Ok(monitors)) = (app.cursor_position(), app.available_monitors()) else { return };
+    let contains = |m: &&tauri::Monitor| {
+        let (p, s) = (m.position(), m.size());
+        cursor.x >= p.x as f64 && cursor.x < p.x as f64 + s.width as f64 && cursor.y >= p.y as f64 && cursor.y < p.y as f64 + s.height as f64
+    };
+    let Some(m) = monitors.iter().find(contains).or_else(|| monitors.first()) else { return };
+    let Ok(size) = w.outer_size() else { return };
+    // Taille de la fenêtre convertie à l'échelle de l'écran visé.
+    let logical = size.to_logical::<f64>(w.scale_factor().unwrap_or(1.0));
+    let target = logical.to_physical::<f64>(m.scale_factor());
+    let (p, s) = (m.position(), m.size());
+    let x = p.x as f64 + (s.width as f64 - target.width).max(0.0) / 2.0;
+    let y = p.y as f64 + (s.height as f64 - target.height).max(0.0) / 2.0;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
 /// Affiche la fenêtre principale, en la recréant si elle a été fermée.
 /// Fermer la fenêtre la détruit (le moteur du FIP continue de tourner) : on évite ainsi
 /// les fenêtres cachées puis réaffichées, que Windows/WebView2 gère mal (fenêtre figée).
@@ -359,6 +399,13 @@ fn show_main(app: &AppHandle) {
             }
         }
     };
+    // Fenêtre jamais affichée et aucune position mémorisée : on choisit l'écran nous-mêmes.
+    // Sinon, le plugin window-state a déjà remis la fenêtre là où elle avait été fermée.
+    let first_time = !w.is_visible().unwrap_or(true)
+        && !app.path().app_config_dir().map(|d| d.join(WINDOW_STATE_FILE).exists()).unwrap_or(false);
+    if first_time {
+        center_on_cursor_monitor(&w);
+    }
     let _ = w.unminimize();
     let _ = w.show();
     let _ = w.set_focus();
@@ -381,6 +428,7 @@ fn quit_app(app: &AppHandle, shared: &Arc<Shared>) {
             log::warn!("Le moteur du FIP ne s'est pas arrêté à temps");
         }
     }
+    save_window_position(app);
     log::info!("Arrêt normal");
     app.cleanup_before_exit();
     #[cfg(windows)]
@@ -439,6 +487,18 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_filename(WINDOW_STATE_FILE)
+                .with_state_flags(window_state_flags())
+                .build(),
+        )
+        .on_window_event(|window, event| {
+            // La fenêtre va être détruite : on mémorise sa position tant qu'elle existe.
+            if let WindowEvent::CloseRequested { .. } = event {
+                save_window_position(window.app_handle());
+            }
+        })
         .setup(move |app| {
             let dir = app.path().app_config_dir()?;
             let paths = Paths {
