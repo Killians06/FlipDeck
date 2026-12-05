@@ -21,6 +21,22 @@
     return (decks.find((d) => d.id === deckId) ?? app.deck)?.pages ?? [];
   }
 
+  /** Sorties proposées : celles de Windows, plus celles déjà choisies mais débranchées. */
+  function audioChoices(selected: string[]) {
+    const live = (app.audio?.devices ?? []).map((d) => ({ ...d, missing: false }));
+    const missing = selected
+      .filter((id) => !live.some((d) => d.id === id))
+      .map((id) => ({ id, name: "Sortie débranchée", detail: "", kind: "other" as const, isDefault: false, missing: true }));
+    return [...live, ...missing];
+  }
+
+  function pickAudio(id: string) {
+    if (action?.type !== "audio") return;
+    const list = action.devices ?? [];
+    if (action.command === "set") action.devices = [id];
+    else action.devices = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+  }
+
   function setType(t: ActionType) {
     if (action?.type === t) return;
     action = defaultAction(t);
@@ -139,6 +155,51 @@
             </button>
           {/each}
         </div>
+      {:else if action.type === "audio"}
+        <div class="seg">
+          {#each [["toggle", "Basculer"], ["set", "Choisir"], ["next", "Suivante"]] as [value, label]}
+            <button
+              aria-pressed={action.command === value}
+              onclick={() => {
+                if (action?.type !== "audio") return;
+                action.command = value as "toggle" | "set" | "next";
+                if (value === "set") action.devices = (action.devices ?? []).slice(0, 1);
+              }}>{label}</button
+            >
+          {/each}
+        </div>
+        {#if action.command === "next"}
+          <p class="text-[12px] leading-relaxed text-ink-400">Passe à la sortie audio suivante, parmi toutes celles qui sont branchées.</p>
+        {:else}
+          <p class="text-[12px] leading-relaxed text-ink-400">
+            {action.command === "toggle"
+              ? "Coche les sorties entre lesquelles basculer, dans l'ordre. Chaque appui passe à la suivante."
+              : "La sortie choisie devient la sortie par défaut de Windows. Le bouton s'allume quand elle est active."}
+          </p>
+          <div class="space-y-1.5">
+            {#each audioChoices(action.devices ?? []) as d (d.id)}
+              {@const picked = (action.devices ?? []).includes(d.id)}
+              {@const rank = (action.devices ?? []).indexOf(d.id)}
+              <button
+                class="flex h-11 w-full items-center gap-3 rounded-lg border px-3 text-left transition
+                  {picked ? 'border-[#3b9cff]/60 bg-[#3b9cff]/12 text-ink-100' : 'border-white/6 bg-ink-900 text-ink-300 hover:text-ink-100'}"
+                onclick={() => pickAudio(d.id)}
+              >
+                {#if action.command === "toggle"}
+                  <span class="grid size-5 shrink-0 place-items-center rounded-md border text-[10.5px] font-bold {picked ? 'border-[#3b9cff] bg-[#3b9cff] text-white' : 'border-ink-500'}">{picked ? rank + 1 : ""}</span>
+                {:else}
+                  <span class="size-3.5 shrink-0 rounded-full border-2 {picked ? 'border-[#3b9cff] bg-[#3b9cff] shadow-[inset_0_0_0_2px_#0d0d13]' : 'border-ink-500'}"></span>
+                {/if}
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[12.5px] font-medium">{d.name}</span>
+                  <span class="block truncate text-[11px] text-ink-500">{d.missing ? "Débranchée" : d.detail}{d.isDefault ? " · en cours" : ""}</span>
+                </span>
+              </button>
+            {:else}
+              <div class="rounded-lg bg-white/3 p-3 text-[12px] text-ink-400">Aucune sortie audio détectée.</div>
+            {/each}
+          </div>
+        {/if}
       {:else if action.type === "multi"}
         <div class="flex items-center justify-between">
           <span class="label !mb-0">Étapes</span>

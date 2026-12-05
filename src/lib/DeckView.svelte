@@ -8,6 +8,7 @@
   import Trash from "@lucide/svelte/icons/trash";
   import Layers from "@lucide/svelte/icons/layers";
   import Headphones from "@lucide/svelte/icons/headphones";
+  import Speaker from "@lucide/svelte/icons/speaker";
 
   let stageW = $state(800);
   let stageH = $state(600);
@@ -35,9 +36,10 @@
           placeholder="Nom de la page"
           maxlength="32"
         />
-        <div class="seg w-[210px]">
+        <div class="seg w-[290px]">
           <button aria-pressed={page.type === "buttons"} onclick={() => (page.type = "buttons")} class="flex items-center justify-center gap-1.5"><Layers size={13} /> Boutons</button>
           <button aria-pressed={page.type === "discord"} onclick={() => (page.type = "discord")} class="flex items-center justify-center gap-1.5"><Headphones size={13} /> Discord</button>
+          <button aria-pressed={page.type === "audio"} onclick={() => (page.type = "audio")} class="flex items-center justify-center gap-1.5"><Speaker size={13} /> Son</button>
         </div>
         <div class="h-6 w-px bg-white/8"></div>
         <button class="btn" disabled={panels === 0 || live} onclick={showOnFip} title={panels === 0 ? "Aucun FIP branché" : "Afficher cette page sur le FIP"}>

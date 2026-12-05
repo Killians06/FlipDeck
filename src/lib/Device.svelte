@@ -22,6 +22,7 @@
     const row = app.selectedRow;
     void app.discord; // la page Discord dépend de l'état vocal
     void app.metricsTick; // les lignes d'information système changent chaque seconde
+    void app.audio; // sortie audio en cours, volume
     if (!cfg) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
@@ -41,6 +42,7 @@
     const b = page?.buttons[i];
     if (!b) return false;
     if (b.action || b.label?.trim() || b.metric) return true;
+    if (page?.type === "audio") return (app.audio?.devices.length ?? 0) > 0;
     return isDiscord && (app.discord?.members.length ?? 0) > 0;
   }
 

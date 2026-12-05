@@ -3,6 +3,7 @@
 
 use crate::config::{Action, Button, Deck, DeckConfig, PageKind, ROWS};
 use crate::discord::{DiscordLayout, DiscordSnapshot, DiscordStatus, VoiceMember};
+use crate::audio::{AudioDevice, AudioLayout, AudioSnapshot};
 use crate::metrics::Metrics;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use std::collections::HashMap;
@@ -76,6 +77,9 @@ pub struct Frame<'a> {
     pub highlight_row: Option<usize>,
     /// Informations système (lignes qui affichent CPU, RAM…).
     pub metrics: &'a Metrics,
+    /// Sorties audio, et premier élément affiché de la liste (défilement à la molette).
+    pub audio: &'a AudioSnapshot,
+    pub audio_offset: usize,
 }
 
 pub struct Renderer {
@@ -102,7 +106,8 @@ impl Renderer {
         self.icons.clear();
     }
 
-    pub fn render(&mut self, f: &Frame) -> (Pixmap, Option<DiscordLayout>) {
+    /// Renvoie l'image et, pour chaque ligne, si elle affiche un élément dynamique (pour les LED).
+    pub fn render(&mut self, f: &Frame) -> (Pixmap, [bool; ROWS]) {
         let mut pm = Pixmap::new(W, H).unwrap();
         // Fond : léger dégradé vertical
         if let Some(sh) = LinearGradient::new(
@@ -124,26 +129,17 @@ impl Renderer {
         let strip = cfg.display.show_strip;
         let tile_right = if strip { W as f32 - STRIP_W - 6.0 } else { W as f32 - 4.0 };
 
-        let mut layout = None;
+        // Lignes occupées par un élément dynamique (membre Discord, sortie audio) : LED allumée.
+        let mut dynamic = [false; ROWS];
+        let pressed = |row: usize| f.pressed_row == Some(row);
         if page.kind == PageKind::Discord {
             let l = DiscordLayout::compute(page, f.discord, f.selected_member);
             for row in 0..ROWS {
                 let b = &page.buttons[row];
                 if !b.is_empty() {
-                    let active = match &b.action {
-                        Some(Action::Discord { command }) => match command.to_lowercase().as_str() {
-                            "mute" => f.discord.self_mute,
-                            "deaf" => f.discord.self_deaf,
-                            _ => false,
-                        },
-                        _ => false,
-                    };
-                    if b.metric.is_some() {
-                        self.draw_metric(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right, f.metrics);
-                    } else {
-                        self.draw_button(&mut pm, b, row, f.pressed_row == Some(row) || active, accent, tile_right);
-                    }
+                    self.draw_any(&mut pm, f, b, row, pressed(row), accent, tile_right);
                 } else if let Some(m) = &l.row_member[row] {
+                    dynamic[row] = true;
                     let sel = Some(m.id.as_str()) == f.selected_member;
                     let above = Some(row) == l.first_free && l.more_above;
                     let below = Some(row) == l.last_free && l.more_below;
@@ -165,15 +161,28 @@ impl Renderer {
                     self.draw_discord_placeholder(&mut pm, &msg, 4.0, y0, tile_right, y1);
                 }
             }
-            layout = Some(l);
-        } else {
+        } else if page.kind == PageKind::Audio {
+            let l = AudioLayout::compute(page, f.audio, f.audio_offset);
             for row in 0..ROWS {
                 let b = &page.buttons[row];
-                if b.metric.is_some() {
-                    self.draw_metric(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right, f.metrics);
-                } else {
-                    self.draw_button(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right);
+                if !b.is_empty() {
+                    self.draw_any(&mut pm, f, b, row, pressed(row), accent, tile_right);
+                } else if let Some(d) = &l.row_device[row] {
+                    dynamic[row] = true;
+                    let above = Some(row) == l.first_free && l.more_above;
+                    let below = Some(row) == l.last_free && l.more_below;
+                    self.draw_audio_device(&mut pm, d, f.audio, row, pressed(row), above, below, accent, tile_right);
                 }
+            }
+            if f.audio.devices.is_empty() {
+                if let (Some(a), Some(b)) = (l.first_free, l.last_free) {
+                    let msg = if f.audio.available { "Aucune sortie audio active" } else { "Sorties audio indisponibles" };
+                    self.draw_discord_placeholder(&mut pm, msg, 4.0, a as f32 * ROW_H, tile_right, (b + 1) as f32 * ROW_H);
+                }
+            }
+        } else {
+            for row in 0..ROWS {
+                self.draw_any(&mut pm, f, &page.buttons[row], row, pressed(row), accent, tile_right);
             }
         }
 
@@ -192,7 +201,104 @@ impl Renderer {
             };
             self.draw_strip(&mut pm, &title, pi, pages.len(), accent);
         }
-        (pm, layout)
+        (pm, dynamic)
+    }
+
+    /// Un bouton configuré : info système, ou bouton classique (avec l'état Discord / Son).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_any(&mut self, pm: &mut Pixmap, f: &Frame, b: &Button, row: usize, pressed: bool, accent: Rgb, right: f32) {
+        if b.metric.is_some() {
+            self.draw_metric(pm, b, row, pressed, accent, right, f.metrics);
+            return;
+        }
+        let mut active = false;
+        let mut shown = None;
+        match &b.action {
+            Some(Action::Discord { command }) => {
+                active = match command.to_lowercase().as_str() {
+                    "mute" => f.discord.self_mute,
+                    "deaf" => f.discord.self_deaf,
+                    _ => false,
+                };
+            }
+            Some(Action::Audio { command, devices }) => {
+                let current = f.audio.default_device();
+                if command == "set" {
+                    // Allumé quand cette sortie est celle en cours.
+                    active = devices.first().is_some_and(|id| current.is_some_and(|c| &c.id == id));
+                }
+                // Sans libellé : on affiche la sortie visée ou celle en cours.
+                if b.label.as_deref().map_or(true, |l| l.trim().is_empty()) {
+                    let name = if command == "set" { devices.first().and_then(|id| f.audio.name_of(id)) } else { current.map(|c| c.name.as_str()) };
+                    shown = Some(Button { label: Some(name.unwrap_or("Sortie audio").to_string()), ..b.clone() });
+                }
+            }
+            _ => {}
+        }
+        self.draw_button(pm, shown.as_ref().unwrap_or(b), row, pressed || active, accent, right);
+    }
+
+    /// Une sortie audio de la page Son. La sortie en cours est en surbrillance, avec son volume.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_audio_device(&mut self, pm: &mut Pixmap, d: &AudioDevice, snap: &AudioSnapshot, row: usize, pressed: bool, above: bool, below: bool, accent: Rgb, right: f32) {
+        let (x, y, w, h) = tile_rect(row, right);
+        let path = rounded(x, y, w, h, 8.0).unwrap();
+        let on = d.is_default;
+        if on {
+            fill_gradient(pm, &path, y, y + h, accent.mix(WHITE, 0.08), accent.mix(Rgb(0, 0, 0), 0.15));
+        } else if pressed {
+            fill_gradient(pm, &path, y, y + h, accent.mix(TILE, 0.55), accent.mix(TILE, 0.75));
+        } else {
+            fill_gradient(pm, &path, y, y + h, TILE.mix(WHITE, 0.035), TILE);
+            stroke(pm, &path, TILE_EDGE.color(255), 1.0);
+        }
+        let text_on = if accent.luma() > 170.0 { Rgb(18, 18, 22) } else { WHITE };
+
+        // Icône du type de sortie
+        let (ix, iy, is) = (x + 10.0, y + (h - 26.0) / 2.0, 26.0);
+        if let Some(chip) = rounded(ix, iy, is, is, 7.0) {
+            fill(pm, &chip, if on { Rgb(0, 0, 0).color(45) } else { accent.color(40) });
+        }
+        let glyph = if on { text_on } else { accent.mix(WHITE, 0.3) };
+        draw_device_glyph(pm, &d.kind, ix + is / 2.0, iy + is / 2.0, glyph.color(255));
+
+        let tx = ix + is + 9.0;
+        let rx = x + w - 12.0;
+        let semi = self.fonts.semibold.clone();
+        let medium = self.fonts.medium.clone();
+        if on {
+            let vol = if snap.muted { "MUET".to_string() } else { snap.volume.map(|v| format!("{} %", (v * 100.0).round())).unwrap_or_default() };
+            let vw = text_width(&medium, 11.0, &vol);
+            draw_text(pm, &medium, 11.0, rx - vw, y + 16.0, text_on.color(220), &vol);
+            let name = ellipsize(&semi, 13.5, &d.name, rx - vw - tx - 8.0);
+            draw_text(pm, &semi, 13.5, tx, y + 16.0, text_on.color(255), &name);
+            // Volume de la sortie en cours
+            let (bx, bw, by) = (tx, rx - tx, y + h - 9.0);
+            if let Some(track) = rounded(bx, by, bw, 3.0, 1.5) {
+                fill(pm, &track, Rgb(0, 0, 0).color(70));
+            }
+            let level = if snap.muted { 0.0 } else { snap.volume.unwrap_or(0.0).clamp(0.0, 1.0) };
+            if level > 0.0 {
+                if let Some(bar) = rounded(bx, by, (bw * level).max(3.0), 3.0, 1.5) {
+                    fill(pm, &bar, text_on.color(235));
+                }
+            }
+        } else {
+            let name = ellipsize(&semi, 13.5, &d.name, rx - tx);
+            draw_text(pm, &semi, 13.5, tx, y + 16.0, TEXT.color(255), &name);
+            if !d.detail.is_empty() {
+                let detail = ellipsize(&medium, 10.0, &d.detail, rx - tx);
+                draw_text(pm, &medium, 10.0, tx, y + 28.0, MUTED.color(255), &detail);
+            }
+        }
+
+        let ac = if on { text_on.color(255) } else { MUTED.color(255) };
+        if above {
+            tri(pm, x + w - 6.0, y + 3.0, x + w - 10.0, y + 8.0, x + w - 2.0, y + 8.0, ac);
+        }
+        if below {
+            tri(pm, x + w - 6.0, y + h - 3.0, x + w - 10.0, y + h - 8.0, x + w - 2.0, y + h - 8.0, ac);
+        }
     }
 
     /// Écran d'identification : le nom du deck en grand, pour savoir quel FIP est lequel.
@@ -605,6 +711,55 @@ fn draw_glyph_hint(pm: &mut Pixmap, h: Hint, x: f32, cy: f32, c: Color) {
     }
 }
 
+/// Petit pictogramme du type de sortie audio, centré sur (cx, cy).
+fn draw_device_glyph(pm: &mut Pixmap, kind: &str, cx: f32, cy: f32, c: Color) {
+    let mut s = Stroke { width: 1.6, ..Default::default() };
+    s.line_cap = LineCap::Round;
+    s.line_join = LineJoin::Round;
+    let mut pb = PathBuilder::new();
+    match kind {
+        "headphones" | "headset" => {
+            pb.move_to(cx - 6.5, cy + 3.0);
+            pb.line_to(cx - 6.5, cy);
+            pb.cubic_to(cx - 6.5, cy - 8.5, cx + 6.5, cy - 8.5, cx + 6.5, cy);
+            pb.line_to(cx + 6.5, cy + 3.0);
+            for side in [-1.0f32, 1.0] {
+                if let Some(r) = rounded(cx + side * 6.5 - 2.0, cy + 0.5, 4.0, 6.0, 1.5) {
+                    fill(pm, &r, c);
+                }
+            }
+            if kind == "headset" {
+                pb.move_to(cx - 6.0, cy + 6.0);
+                pb.quad_to(cx - 4.0, cy + 8.5, cx, cy + 8.0);
+            }
+        }
+        "hdmi" => {
+            if let Some(r) = rounded(cx - 7.5, cy - 6.0, 15.0, 10.0, 1.5) {
+                pm.stroke_path(&r, &solid(c), &s, Transform::identity(), None);
+            }
+            pb.move_to(cx - 3.5, cy + 7.0);
+            pb.line_to(cx + 3.5, cy + 7.0);
+        }
+        _ => {
+            // Haut-parleur : caisse, pavillon et ondes
+            pb.move_to(cx - 7.0, cy - 2.5);
+            pb.line_to(cx - 4.0, cy - 2.5);
+            pb.line_to(cx, cy - 6.0);
+            pb.line_to(cx, cy + 6.0);
+            pb.line_to(cx - 4.0, cy + 2.5);
+            pb.line_to(cx - 7.0, cy + 2.5);
+            pb.close();
+            pb.move_to(cx + 3.0, cy - 3.0);
+            pb.quad_to(cx + 5.0, cy, cx + 3.0, cy + 3.0);
+            pb.move_to(cx + 5.5, cy - 5.5);
+            pb.quad_to(cx + 9.0, cy, cx + 5.5, cy + 5.5);
+        }
+    }
+    if let Some(p) = pb.finish() {
+        pm.stroke_path(&p, &solid(c), &s, Transform::identity(), None);
+    }
+}
+
 fn solid(c: Color) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(c);
@@ -783,7 +938,7 @@ mod tests {
         let out = std::env::var("FLIPDECK_RENDER_OUT").ok();
         let deck = &cfg.decks[0];
         for i in 0..deck.pages.len() {
-            let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: i, pressed_row: if i == 0 { Some(1) } else { None }, discord: &snap, selected_member: None, highlight_row: None, metrics: &Metrics::default() });
+            let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: i, pressed_row: if i == 0 { Some(1) } else { None }, discord: &snap, selected_member: None, highlight_row: None, metrics: &Metrics::default(), audio: &AudioSnapshot::default(), audio_offset: 0 });
             assert_eq!(to_fip_bgr(&pm).len(), 320 * 240 * 3);
             if let Some(dir) = &out {
                 pm.save_png(format!("{dir}/page{i}.png")).unwrap();
@@ -797,7 +952,7 @@ mod tests {
         for (i, n) in ["Alice", "Bob le bricoleur", "Chloé", "Damien", "Eve"].iter().enumerate() {
             snap.members.push(VoiceMember { id: i.to_string(), name: n.to_string(), volume: [100, 140, 60, 100, 0][i], local_mute: i == 4, self_mute: i == 2, speaking: i == 1 });
         }
-        let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: 1, pressed_row: None, discord: &snap, selected_member: Some("1"), highlight_row: None, metrics: &Metrics::default() });
+        let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: 1, pressed_row: None, discord: &snap, selected_member: Some("1"), highlight_row: None, metrics: &Metrics::default(), audio: &AudioSnapshot::default(), audio_offset: 0 });
         if let Some(dir) = &out {
             pm.save_png(format!("{dir}/discord.png")).unwrap();
         }
@@ -819,9 +974,36 @@ mod tests {
         for (b, id) in page.buttons.iter_mut().zip(["cpu", "ram", "gpu", "vram", "net", "clock"]) {
             *b = crate::config::Button { metric: Some(id.into()), ..Default::default() };
         }
-        let (pm, _) = r.render(&Frame { cfg: &sys, deck: &sys.decks[0], page_index: 0, pressed_row: None, discord: &snap, selected_member: None, highlight_row: None, metrics: &m });
+        let (pm, _) = r.render(&Frame { cfg: &sys, deck: &sys.decks[0], page_index: 0, pressed_row: None, discord: &snap, selected_member: None, highlight_row: None, metrics: &m, audio: &AudioSnapshot::default(), audio_offset: 0 });
         if let Some(dir) = &out {
             pm.save_png(format!("{dir}/system.png")).unwrap();
+        }
+
+        // Page Son : trois sorties, la deuxième par défaut, un bouton de bascule en bas
+        let dev = |id: &str, name: &str, detail: &str, kind: &str, on: bool| AudioDevice { id: id.into(), name: name.into(), detail: detail.into(), kind: kind.into(), is_default: on };
+        let audio = AudioSnapshot {
+            available: true,
+            devices: vec![
+                dev("a", "Haut-parleurs", "Realtek(R) Audio", "speakers", false),
+                dev("b", "Casque", "SteelSeries Arctis 7", "headset", true),
+                dev("c", "LG TV", "NVIDIA High Definition Audio", "hdmi", false),
+                dev("d", "Écouteurs", "AirPods Pro", "headphones", false),
+            ],
+            volume: Some(0.62),
+            muted: false,
+        };
+        let mut son = cfg.clone();
+        let page = &mut son.decks[0].pages[0];
+        page.name = "Son".into();
+        page.kind = PageKind::Audio;
+        for b in page.buttons.iter_mut() {
+            *b = Button::default();
+        }
+        page.buttons[5] = Button { label: None, color: Some("#3B9CFF".into()), action: Some(Action::Audio { command: "toggle".into(), devices: vec!["a".into(), "b".into()] }), ..Default::default() };
+        let (pm, dynamic) = r.render(&Frame { cfg: &son, deck: &son.decks[0], page_index: 0, pressed_row: None, discord: &snap, selected_member: None, highlight_row: None, metrics: &m, audio: &audio, audio_offset: 0 });
+        assert_eq!(dynamic, [true, true, true, true, false, false]);
+        if let Some(dir) = &out {
+            pm.save_png(format!("{dir}/son.png")).unwrap();
         }
     }
 }

@@ -1,4 +1,5 @@
 import type { Action, ActionType, Deck } from "./api";
+import { app } from "./store.svelte";
 
 export const ACTION_TYPES: { type: ActionType; label: string; hint: string }[] = [
   { type: "keys", label: "Raccourci", hint: "Combinaison de touches" },
@@ -9,6 +10,7 @@ export const ACTION_TYPES: { type: ActionType; label: string; hint: string }[] =
   { type: "page", label: "Page", hint: "Navigation entre pages" },
   { type: "multi", label: "Macro", hint: "Suite d'actions" },
   { type: "discord", label: "Discord", hint: "Micro, sourdine…" },
+  { type: "audio", label: "Son", hint: "Changer de sortie audio" },
 ];
 
 export const MEDIA = [
@@ -37,6 +39,7 @@ export function defaultAction(type: ActionType): Action {
     case "page": return { type, target: "next" };
     case "multi": return { type, delayMs: 100, steps: [] };
     case "discord": return { type, command: "mute" };
+    case "audio": return { type, command: "toggle", devices: [] };
   }
 }
 
@@ -57,5 +60,12 @@ export function describe(a: Action | null | undefined, decks?: Deck[]): string {
     }
     case "multi": return `${a.steps.length} étape${a.steps.length > 1 ? "s" : ""}`;
     case "discord": return DISCORD_CMDS.find((d) => d.value === a.command)?.label ?? a.command;
+    case "audio": {
+      const name = (id?: string) => app.audio?.devices.find((d) => d.id === id)?.name ?? "sortie débranchée";
+      if (a.command === "next") return "Sortie audio suivante";
+      if (a.command === "set") return a.devices?.[0] ? `Sortie : ${name(a.devices[0])}` : "Sortie à choisir";
+      const list = a.devices ?? [];
+      return list.length ? `Bascule : ${list.map(name).join(" ⇄ ")}` : "Bascule à configurer";
+    }
   }
 }

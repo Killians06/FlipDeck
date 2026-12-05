@@ -9,6 +9,7 @@
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
   import DeckList from "./DeckList.svelte";
   import Activity from "@lucide/svelte/icons/activity";
+  import Speaker from "@lucide/svelte/icons/speaker";
   import { SYSTEM_PAGE_METRICS } from "./metrics";
 
   const nav: { id: View; label: string; icon: typeof LayoutGrid }[] = [
@@ -71,6 +72,10 @@
           <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-white/5" onclick={() => { app.addPage("discord"); app.view = "deck"; addOpen = false; }}>
             <Headphones size={15} class="text-[#aab2ff]" />
             <div><div class="font-medium">Page Discord</div><div class="text-[11.5px] text-ink-400">Volume par personne</div></div>
+          </button>
+          <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-white/5" onclick={() => { app.addPage("audio"); app.view = "deck"; addOpen = false; }}>
+            <Speaker size={15} class="text-[#7cc4ff]" />
+            <div><div class="font-medium">Page son</div><div class="text-[11.5px] text-ink-400">Choisir la sortie audio</div></div>
           </button>
           <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-white/5" onclick={() => { app.addSystemPage(SYSTEM_PAGE_METRICS); app.view = "deck"; addOpen = false; }}>
             <Activity size={15} class="text-ok" />

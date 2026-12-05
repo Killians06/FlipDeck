@@ -11,7 +11,8 @@ export type Action =
   | { type: "text"; text: string }
   | { type: "page"; target: string; deck?: string }
   | { type: "multi"; delayMs?: number; steps: Action[] }
-  | { type: "discord"; command: string };
+  | { type: "discord"; command: string }
+  | { type: "audio"; command: "toggle" | "set" | "next"; devices?: string[] };
 
 export type ActionType = Action["type"];
 
@@ -27,7 +28,7 @@ export interface Button {
 export interface Page {
   id: string;
   name: string;
-  type: "buttons" | "discord";
+  type: "buttons" | "discord" | "audio";
   buttons: Button[];
 }
 
@@ -79,9 +80,25 @@ export interface EngineStatus {
   panels: { id: string; serial: string; deck: string; page: number }[];
 }
 
+export interface AudioDevice {
+  id: string;
+  name: string;
+  detail: string;
+  kind: "speakers" | "headphones" | "headset" | "hdmi" | "spdif" | "other";
+  isDefault: boolean;
+}
+
+export interface AudioSnapshot {
+  available: boolean;
+  devices: AudioDevice[];
+  volume: number | null;
+  muted: boolean;
+}
+
 export interface StatusPayload {
   engine: EngineStatus;
   discord: DiscordSnapshot;
+  audio: AudioSnapshot;
   configDir: string;
   version: string;
 }
@@ -103,6 +120,17 @@ export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in
 
 const mock = {
   config: null as DeckConfig | null,
+  audio: {
+    available: true,
+    volume: 0.62,
+    muted: false,
+    devices: [
+      { id: "spk", name: "Haut-parleurs", detail: "Realtek(R) Audio", kind: "speakers", isDefault: false },
+      { id: "hs", name: "Casque", detail: "SteelSeries Arctis 7", kind: "headset", isDefault: true },
+      { id: "tv", name: "LG TV", detail: "NVIDIA High Definition Audio", kind: "hdmi", isDefault: false },
+      { id: "ep", name: "Écouteurs", detail: "AirPods Pro", kind: "headphones", isDefault: false },
+    ],
+  } as AudioSnapshot,
   discord: {
     status: "ready",
     message: null,
@@ -155,10 +183,12 @@ async function mockInvoke(cmd: string, args: Record<string, any> = {}): Promise<
           ],
         },
         discord: mock.discord,
+        audio: mock.audio,
         configDir: "C:\\Users\\pilote\\AppData\\Roaming\\fr.killians.flipdeck",
         version: "0.1.0",
       } satisfies StatusPayload;
     case "render_preview":
+      if (args.config?.decks?.find((d: Deck) => d.id === args.deck)?.pages[args.page]?.type === "audio") return "/__mock/son.png";
       if (args.config?.decks?.find((d: Deck) => d.id === args.deck)?.pages[args.page]?.buttons.some((b: Button) => b.metric))
         return "/__mock/system.png";
       return `/__mock/page${args.page + (args.deck === "fip2" ? 2 : 0)}.png`;

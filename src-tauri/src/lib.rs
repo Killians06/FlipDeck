@@ -1,5 +1,6 @@
 //! FlipDeck — un mini Stream Deck sur Logitech Flight Instrument Panel.
 
+mod audio;
 mod config;
 mod directoutput;
 mod discord;
@@ -42,6 +43,7 @@ pub struct Shared {
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     engine: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub metrics: metrics::Shared,
+    pub audio: Arc<audio::AudioService>,
 }
 
 type S<'a> = State<'a, Arc<Shared>>;
@@ -113,6 +115,7 @@ fn watch_config(shared: &Arc<Shared>) {
 struct StatusPayload {
     engine: EngineStatus,
     discord: DiscordSnapshot,
+    audio: audio::AudioSnapshot,
     config_dir: String,
     version: String,
 }
@@ -164,6 +167,7 @@ fn get_status(s: S) -> StatusPayload {
     StatusPayload {
         engine: s.status.read().clone(),
         discord: (*s.discord.snapshot()).clone(),
+        audio: (*s.audio.snapshot()).clone(),
         config_dir: s.paths.dir.display().to_string(),
         version: env!("CARGO_PKG_VERSION").into(),
     }
@@ -186,6 +190,8 @@ fn render_preview(s: S, config: DeckConfig, deck: String, page: usize, highlight
         selected_member: selected.as_deref(),
         highlight_row: highlight,
         metrics: &s.metrics.read().clone(),
+        audio: &s.audio.snapshot(),
+        audio_offset: 0,
     });
     let png = pm.encode_png().unwrap_or_default();
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
@@ -540,6 +546,16 @@ pub fn run() {
                 })
             };
 
+            let audio = {
+                let (tx, app) = (tx.clone(), app.handle().clone());
+                audio::AudioService::start(move || {
+                    let _ = tx.send(Msg::AudioChanged);
+                    if let Some(s) = app.try_state::<Arc<Shared>>() {
+                        let _ = app.emit("audio", (*s.audio.snapshot()).clone());
+                    }
+                })
+            };
+
             let shared = Arc::new(Shared {
                 app: app.handle().clone(),
                 config: RwLock::new(Arc::new(config.clone())),
@@ -551,6 +567,7 @@ pub fn run() {
                 watcher: Mutex::new(None),
                 engine: Mutex::new(None),
                 metrics: Default::default(),
+                audio,
             });
             app.manage(shared.clone());
 

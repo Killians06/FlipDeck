@@ -1,5 +1,5 @@
 import { updates } from "./updates.svelte";
-import { api, on, type Deck, type DeckConfig, type DiscordSnapshot, type IconInfo, type LogLine, type StatusPayload, type Page } from "./api";
+import { api, on, type AudioSnapshot, type Deck, type DeckConfig, type DiscordSnapshot, type IconInfo, type LogLine, type StatusPayload, type Page } from "./api";
 
 export type View = "deck" | "discord" | "settings" | "logs";
 
@@ -17,6 +17,7 @@ class AppState {
   config = $state<DeckConfig | null>(null);
   status = $state<StatusPayload | null>(null);
   discord = $state<DiscordSnapshot | null>(null);
+  audio = $state<AudioSnapshot | null>(null);
   icons = $state<IconInfo[]>([]);
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);
@@ -68,6 +69,7 @@ class AppState {
     this.config = config;
     this.status = status;
     this.discord = status.discord;
+    this.audio = status.audio;
     this.logs = logs ?? [];
     this.icons = icons ?? [];
 
@@ -75,6 +77,7 @@ class AppState {
       if (this.status) this.status.engine = e;
     });
     on<DiscordSnapshot>("discord", (d) => (this.discord = d));
+    on<AudioSnapshot>("audio", (a) => (this.audio = a));
     on<null>("metrics", () => {
       if (this.page?.buttons.some((b) => b.metric)) this.metricsTick++;
     });
@@ -163,7 +166,11 @@ class AppState {
       buttons[4] = { label: "Mon micro", color: "#F23F43", action: { type: "discord", command: "mute" } };
       buttons[5] = { label: "Page suivante", color: "#6E7480", action: { type: "page", target: "next" } };
     }
-    deck.pages.push({ id: uid(), name: type === "discord" ? "Discord" : `Page ${n}`, type, buttons });
+    if (type === "audio") {
+      buttons[5] = { label: "Sortie suivante", color: "#3B9CFF", action: { type: "audio", command: "next" } };
+    }
+    const name = type === "discord" ? "Discord" : type === "audio" ? "Son" : `Page ${n}`;
+    deck.pages.push({ id: uid(), name, type, buttons });
     this.pageIndex = deck.pages.length - 1;
     this.selectedRow = type === "discord" ? 4 : 0;
   }

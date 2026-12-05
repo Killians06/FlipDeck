@@ -3,6 +3,7 @@
 
 use crate::config::{Action, Deck, DeckConfig, PageKind, ROWS};
 use crate::directoutput::{self as dout, Device};
+use crate::audio::{AudioCmd, AudioLayout};
 use crate::discord::DiscordLayout;
 use crate::render::{Frame, Renderer};
 use crate::Shared;
@@ -45,6 +46,8 @@ pub enum Msg {
     DiscordChanged,
     /// Nouvelles mesures système (une fois par seconde).
     MetricsChanged,
+    /// Sorties audio, sortie par défaut ou volume modifiés.
+    AudioChanged,
     /// Navigation. `deck` : id du deck visé, "all" pour tous, `None` = le FIP d'origine
     /// (ou tous si l'action vient de l'interface).
     GoToPage { origin: Option<Device>, deck: Option<String>, target: String },
@@ -95,6 +98,8 @@ struct Panel {
     deck: String,
     /// Écran d'identification affiché jusqu'à cette échéance.
     identify_until: Option<Instant>,
+    /// Page Son : première sortie affichée (défilement à la molette gauche).
+    audio_offset: usize,
 }
 
 impl Panel {
@@ -111,6 +116,7 @@ struct Engine {
     /// Changements Discord en attente : regroupés pour un seul rafraîchissement.
     discord_dirty: bool,
     metrics_dirty: bool,
+    audio_dirty: bool,
 }
 
 pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<()> {
@@ -118,7 +124,7 @@ pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<
         .name("flipdeck-engine".into())
         .spawn(move || {
             let renderer = Renderer::new(shared.paths.icons_dir.clone());
-            let mut e = Engine { shared, panels: HashMap::new(), renderer, initialized: false, discord_dirty: false, metrics_dirty: false };
+            let mut e = Engine { shared, panels: HashMap::new(), renderer, initialized: false, discord_dirty: false, metrics_dirty: false, audio_dirty: false };
             e.init_driver();
             'outer: loop {
                 match rx.recv_timeout(Duration::from_millis(60)) {
@@ -135,6 +141,7 @@ pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<
                 }
                 e.flush_discord();
                 e.flush_metrics();
+                e.flush_audio();
                 e.tick();
             }
             e.shutdown();
@@ -267,6 +274,7 @@ impl Engine {
             }
             Msg::DiscordChanged => self.discord_dirty = true,
             Msg::MetricsChanged => self.metrics_dirty = true,
+            Msg::AudioChanged => self.audio_dirty = true,
             Msg::GoToPage { origin, deck, target } => {
                 let ids: Vec<Device> = match (deck.as_deref(), origin) {
                     (Some("all"), _) | (None, None) => self.panels.keys().copied().collect(),
@@ -333,6 +341,7 @@ impl Engine {
                 serial: serial.clone(),
                 deck: deck.clone(),
                 identify_until: None,
+                audio_offset: 0,
             },
         );
         let name = self.cfg().deck(&deck).map(|d| d.name.clone()).unwrap_or_default();
@@ -358,6 +367,27 @@ impl Engine {
     }
 
     /// Redessine les FIP dont la page affichée contient des informations système.
+    /// Redessine les FIP qui affichent une page Son ou un bouton Son (sortie en cours).
+    fn flush_audio(&mut self) {
+        if !std::mem::take(&mut self.audio_dirty) {
+            return;
+        }
+        let cfg = self.cfg();
+        let ids: Vec<Device> = self
+            .panels
+            .iter()
+            .filter(|(_, p)| {
+                deck_of(&cfg, &p.deck).pages.get(p.page).map_or(false, |pg| {
+                    pg.kind == PageKind::Audio || pg.buttons.iter().any(|b| matches!(b.action, Some(Action::Audio { .. })))
+                })
+            })
+            .map(|(d, _)| *d)
+            .collect();
+        for d in ids {
+            self.refresh(d, true);
+        }
+    }
+
     fn flush_metrics(&mut self) {
         if !std::mem::take(&mut self.metrics_dirty) {
             return;
@@ -537,7 +567,20 @@ impl Engine {
             }
         } else {
             let k = &deck.knobs;
+            // Page Son avec plus de sorties que de lignes libres : la molette gauche fait défiler la liste.
+            let scroll = page.kind == PageKind::Audio && AudioLayout::max_offset(&page, &self.shared.audio.snapshot()) > 0;
+            if scroll && pressed & (LEFT_CW | LEFT_CCW) != 0 {
+                let max = AudioLayout::max_offset(&page, &self.shared.audio.snapshot());
+                if let Some(p) = self.panels.get_mut(&d) {
+                    let delta: i64 = if pressed & LEFT_CW != 0 { 1 } else { -1 };
+                    p.audio_offset = (p.audio_offset.min(max) as i64 + delta).clamp(0, max as i64) as usize;
+                }
+                self.refresh(d, true);
+            }
             for (mask, act) in [(RIGHT_CW, &k.right.clockwise), (RIGHT_CCW, &k.right.counter_clockwise), (LEFT_CW, &k.left.clockwise), (LEFT_CCW, &k.left.counter_clockwise)] {
+                if scroll && mask & (LEFT_CW | LEFT_CCW) != 0 {
+                    continue;
+                }
                 if pressed & mask != 0 {
                     if let Some(a) = act {
                         run_action(&self.shared, a, Some(d));
@@ -561,6 +604,18 @@ impl Engine {
                                 p.selected = Some(m.id.clone());
                             }
                             self.refresh(d, true);
+                        }
+                    }
+                    // Page Son : le bouton en face d'une sortie la choisit
+                    if page.kind == PageKind::Audio {
+                        let snap = self.shared.audio.snapshot();
+                        let offset = self.panels.get(&d).map_or(0, |p| p.audio_offset);
+                        if let Some(dev) = &AudioLayout::compute(&page, &snap, offset).row_device[row] {
+                            self.shared.audio.send(AudioCmd::Set(dev.id.clone()));
+                            if let Some(p) = self.panels.get_mut(&d) {
+                                p.pressed = Some(row);
+                            }
+                            self.refresh(d, false);
                         }
                     }
                     continue;
@@ -634,6 +689,7 @@ impl Engine {
         let cfg = self.cfg();
         let snap = self.shared.discord.snapshot();
         let metrics = self.shared.metrics.read().clone();
+        let audio = self.shared.audio.snapshot();
         let p = self.panels.get_mut(&d)?;
         let deck = deck_of(&cfg, &p.deck);
         let page_idx = p.page.min(deck.pages.len() - 1);
@@ -643,7 +699,8 @@ impl Engine {
         }
         let selected = p.selected.clone();
         let pressed = p.pressed;
-        let (pm, layout) = self.renderer.render(&Frame {
+        let audio_offset = p.audio_offset;
+        let (pm, dynamic) = self.renderer.render(&Frame {
             cfg: &cfg,
             deck,
             page_index: page_idx,
@@ -652,10 +709,12 @@ impl Engine {
             selected_member: selected.as_deref(),
             highlight_row: None,
             metrics: &metrics,
+            audio: &audio,
+            audio_offset,
         });
         let mut leds = [false; ROWS];
         for (row, led) in leds.iter_mut().enumerate() {
-            *led = !page.buttons[row].is_empty() || layout.as_ref().map_or(false, |l| l.row_member[row].is_some());
+            *led = !page.buttons[row].is_empty() || dynamic[row];
         }
         Some((crate::render::to_fip_bgr(&pm), leds))
     }
@@ -707,6 +766,14 @@ pub fn run_action(shared: &Arc<Shared>, action: &Action, panel: Option<Device>) 
         Action::Page { target, deck } => {
             let _ = shared.tx.send(Msg::GoToPage { origin: panel, deck: deck.clone(), target: target.clone() });
         }
+        Action::Audio { command, devices } => shared.audio.send(match command.as_str() {
+            "set" => match devices.first() {
+                Some(id) => AudioCmd::Set(id.clone()),
+                None => return,
+            },
+            "next" => AudioCmd::Next,
+            _ => AudioCmd::Toggle(devices.clone()),
+        }),
         Action::Discord { command } => match command.to_lowercase().as_str() {
             "mute" => shared.discord.toggle_self_mute(),
             "deaf" => shared.discord.toggle_self_deaf(),

@@ -9,6 +9,7 @@
   import ChevronUp from "@lucide/svelte/icons/chevron-up";
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Headphones from "@lucide/svelte/icons/headphones";
+  import Speaker from "@lucide/svelte/icons/speaker";
   import MousePointer from "@lucide/svelte/icons/mouse-pointer-click";
   import { METRICS, metricLabel } from "./metrics";
 
@@ -55,6 +56,16 @@
           <p class="mt-2 text-[12px] text-ink-400">Donne un libellé ou une action pour transformer cette ligne en bouton.</p>
         </div>
       {/if}
+      {#if page.type === "audio" && empty}
+        <div class="rounded-xl border border-[#3b9cff]/25 bg-[#3b9cff]/8 p-4">
+          <div class="flex items-center gap-2 text-[13px] font-semibold text-[#a9d4ff]"><Speaker size={15} /> Ligne réservée aux sorties audio</div>
+          <p class="mt-1.5 text-[12.5px] leading-relaxed text-ink-300">
+            Sur une page Son, les lignes vides affichent les sorties audio du PC. Appuyer sur le bouton en face la choisit comme sortie par défaut.
+            Avec plus de sorties que de lignes libres, la molette gauche fait défiler la liste.
+          </p>
+          <p class="mt-2 text-[12px] text-ink-400">Donne un libellé ou une action pour transformer cette ligne en bouton.</p>
+        </div>
+      {/if}
 
       <section>
         <span class="label">Affiche</span>
@@ -88,7 +99,7 @@
         <input
           class="input"
           bind:value={btn.label}
-          placeholder={btn.metric ? metricLabel(btn.metric) : page.type === "discord" ? "Vide = membre du salon" : "Ex. Lecture / Pause"}
+          placeholder={btn.metric ? metricLabel(btn.metric) : page.type === "discord" ? "Vide = membre du salon" : page.type === "audio" ? "Vide = sortie audio" : btn.action?.type === "audio" ? "Vide = nom de la sortie" : "Ex. Lecture / Pause"}
           maxlength="40"
         />
       </section>

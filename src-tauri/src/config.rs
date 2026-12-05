@@ -124,6 +124,8 @@ pub enum PageKind {
     #[default]
     Buttons,
     Discord,
+    /// Sorties audio du PC : une par ligne libre, appuyer la sélectionne.
+    Audio,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -182,6 +184,13 @@ pub enum Action {
     },
     /// mute (mon micro) | deaf (sourdine) | muteuser (personne sélectionnée)
     Discord { command: String },
+    /// Sortie audio. `command` : "toggle" (bascule entre `devices`), "set" (`devices[0]`),
+    /// "next" (sortie suivante). `devices` : identifiants Windows des sorties.
+    Audio {
+        command: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        devices: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
