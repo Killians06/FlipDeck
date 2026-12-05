@@ -16,11 +16,11 @@
 
   const page = $derived(app.page);
   const live = $derived(app.livePages.has(app.pageIndex));
-  const panels = $derived(app.status?.engine.panels.length ?? 0);
+  const panels = $derived(app.deck && app.isConnected(app.deck.id) ? 1 : 0);
   let confirmDelete = $state(false);
 
   async function showOnFip() {
-    await api.showPage(app.pageIndex);
+    if (app.deck) await api.showPage(app.deck.id, app.pageIndex);
     app.toast("ok", "Page affichée sur le FIP");
   }
 </script>
@@ -46,7 +46,7 @@
         </button>
         <button class="btn btn-icon" title="Dupliquer la page" onclick={() => app.duplicatePage(app.pageIndex)}><Copy size={15} /></button>
         <div class="relative">
-          <button class="btn btn-icon btn-danger" title="Supprimer la page" disabled={(app.config?.pages.length ?? 0) <= 1} onclick={() => (confirmDelete = true)}><Trash size={15} /></button>
+          <button class="btn btn-icon btn-danger" title="Supprimer la page" disabled={(app.deck?.pages.length ?? 0) <= 1} onclick={() => (confirmDelete = true)}><Trash size={15} /></button>
           {#if confirmDelete}
             <button class="fixed inset-0 z-10 cursor-default" aria-label="Annuler" onclick={() => (confirmDelete = false)}></button>
             <div class="panel animate-pop absolute top-10 right-0 z-20 w-64 !bg-ink-800 p-4">

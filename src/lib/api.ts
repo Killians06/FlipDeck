@@ -9,7 +9,7 @@ export type Action =
   | { type: "run"; path: string; args?: string }
   | { type: "url"; url: string }
   | { type: "text"; text: string }
-  | { type: "page"; target: string }
+  | { type: "page"; target: string; deck?: string }
   | { type: "multi"; delayMs?: number; steps: Action[] }
   | { type: "discord"; command: string };
 
@@ -20,6 +20,8 @@ export interface Button {
   icon?: string;
   color?: string;
   action?: Action;
+  /** Information système affichée à la place du libellé. */
+  metric?: string;
 }
 
 export interface Page {
@@ -34,9 +36,17 @@ export interface Knob {
   counterClockwise?: Action | null;
 }
 
-export interface DeckConfig {
+/** Les pages et molettes d'un FIP, reconnu par son numéro de série. */
+export interface Deck {
+  id: string;
+  name: string;
+  serial?: string;
   pages: Page[];
   knobs: { left: Knob; right: Knob };
+}
+
+export interface DeckConfig {
+  decks: Deck[];
   discord: { clientId: string; clientSecret: string; redirectUri: string; volumeStep: number };
   display: { accent: string; showStrip: boolean; arrows?: "pages" | "pages-inverted" | "system" };
   updates?: { mode: "auto" | "ask" | "off" };
@@ -66,7 +76,7 @@ export interface DiscordSnapshot {
 export interface EngineStatus {
   driver: "starting" | "ok" | "missing" | "error" | "unsupported" | "";
   driverMessage: string | null;
-  panels: { id: string; page: number }[];
+  panels: { id: string; serial: string; deck: string; page: number }[];
 }
 
 export interface StatusPayload {
@@ -114,11 +124,20 @@ async function mockInvoke(cmd: string, args: Record<string, any> = {}): Promise<
     case "get_config":
       if (!mock.config) {
         const c: DeckConfig = await (await fetch("/__mock/config.json")).json();
-        c.pages.forEach((p, i) => {
-          p.id ||= `p${i}`;
-          p.type ||= "buttons";
-          while (p.buttons.length < 6) p.buttons.push({});
-        });
+        c.decks[0].serial = "FIP-A1";
+        const second = structuredClone(c.decks[0]);
+        second.id = "fip2";
+        second.name = "Cockpit";
+        second.serial = "FIP-B2";
+        second.pages = second.pages.slice(2);
+        c.decks.push(second);
+        c.decks.forEach((d) =>
+          d.pages.forEach((p, i) => {
+            p.id ||= `${d.id}-p${i}`;
+            p.type ||= "buttons";
+            while (p.buttons.length < 6) p.buttons.push({});
+          }),
+        );
         mock.config = c;
       }
       return structuredClone(mock.config);
@@ -127,13 +146,22 @@ async function mockInvoke(cmd: string, args: Record<string, any> = {}): Promise<
       return args.config;
     case "get_status":
       return {
-        engine: { driver: "ok", driverMessage: null, panels: [{ id: "1C98253A2F0", page: 0 }] },
+        engine: {
+          driver: "ok",
+          driverMessage: null,
+          panels: [
+            { id: "1C98253A2F0", serial: "FIP-A1", deck: "fip1", page: 0 },
+            { id: "1C98253B5E0", serial: "FIP-B2", deck: "fip2", page: 1 },
+          ],
+        },
         discord: mock.discord,
         configDir: "C:\\Users\\oscos\\AppData\\Roaming\\fr.killians.flipdeck",
         version: "0.1.0",
       } satisfies StatusPayload;
     case "render_preview":
-      return `/__mock/page${args.page}.png`;
+      if (args.config?.decks?.find((d: Deck) => d.id === args.deck)?.pages[args.page]?.buttons.some((b: Button) => b.metric))
+        return "/__mock/system.png";
+      return `/__mock/page${args.page + (args.deck === "fip2" ? 2 : 0)}.png`;
     case "get_logs":
       return [
         { time: "21:30:57.865", level: "INFO", message: "DirectOutput_Initialize -> 0x00000000" },
@@ -166,10 +194,11 @@ export const api = {
   importConfig: (path: string) => call<DeckConfig>("import_config", { path }),
   exportConfig: (path: string) => call<void>("export_config", { path }),
   getStatus: () => call<StatusPayload>("get_status"),
-  renderPreview: (config: DeckConfig, page: number, highlight: number | null, pressed: number | null = null) =>
-    call<string>("render_preview", { config, page, highlight, pressed }),
+  renderPreview: (config: DeckConfig, deck: string, page: number, highlight: number | null, pressed: number | null = null) =>
+    call<string>("render_preview", { config, deck, page, highlight, pressed }),
   testAction: (action: Action) => call<void>("test_action", { action }),
-  showPage: (page: number) => call<void>("show_page", { page }),
+  showPage: (deck: string, page: number) => call<void>("show_page", { deck, page }),
+  identify: (deck: string) => call<void>("identify", { deck }),
   listIcons: () => call<IconInfo[]>("list_icons"),
   importIcon: (path: string) => call<string>("import_icon", { path }),
   deleteIcon: (name: string) => call<void>("delete_icon", { name }),

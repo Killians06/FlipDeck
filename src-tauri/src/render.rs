@@ -1,8 +1,9 @@
 //! Dessin de l'écran du FIP (320×240) : une ligne de 40 px par bouton S1..S6,
 //! et une bande à droite avec le nom de la page et la pagination.
 
-use crate::config::{Action, Button, DeckConfig, PageKind, ROWS};
+use crate::config::{Action, Button, Deck, DeckConfig, PageKind, ROWS};
 use crate::discord::{DiscordLayout, DiscordSnapshot, DiscordStatus, VoiceMember};
+use crate::metrics::Metrics;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,12 +66,16 @@ struct Fonts {
 
 pub struct Frame<'a> {
     pub cfg: &'a DeckConfig,
+    /// Le deck (FIP) dont on dessine une page.
+    pub deck: &'a Deck,
     pub page_index: usize,
     pub pressed_row: Option<usize>,
     pub discord: &'a DiscordSnapshot,
     pub selected_member: Option<&'a str>,
     /// Ligne mise en évidence dans l'éditeur (contour), jamais envoyée au FIP.
     pub highlight_row: Option<usize>,
+    /// Informations système (lignes qui affichent CPU, RAM…).
+    pub metrics: &'a Metrics,
 }
 
 pub struct Renderer {
@@ -112,8 +117,9 @@ impl Renderer {
         }
 
         let cfg = f.cfg;
-        let pi = f.page_index.min(cfg.pages.len().saturating_sub(1));
-        let page = &cfg.pages[pi];
+        let pages = &f.deck.pages;
+        let pi = f.page_index.min(pages.len().saturating_sub(1));
+        let page = &pages[pi];
         let accent = hex(Some(&cfg.display.accent)).unwrap_or(Rgb(124, 92, 255));
         let strip = cfg.display.show_strip;
         let tile_right = if strip { W as f32 - STRIP_W - 6.0 } else { W as f32 - 4.0 };
@@ -132,7 +138,11 @@ impl Renderer {
                         },
                         _ => false,
                     };
-                    self.draw_button(&mut pm, b, row, f.pressed_row == Some(row) || active, accent, tile_right);
+                    if b.metric.is_some() {
+                        self.draw_metric(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right, f.metrics);
+                    } else {
+                        self.draw_button(&mut pm, b, row, f.pressed_row == Some(row) || active, accent, tile_right);
+                    }
                 } else if let Some(m) = &l.row_member[row] {
                     let sel = Some(m.id.as_str()) == f.selected_member;
                     let above = Some(row) == l.first_free && l.more_above;
@@ -158,7 +168,12 @@ impl Renderer {
             layout = Some(l);
         } else {
             for row in 0..ROWS {
-                self.draw_button(&mut pm, &page.buttons[row], row, f.pressed_row == Some(row), accent, tile_right);
+                let b = &page.buttons[row];
+                if b.metric.is_some() {
+                    self.draw_metric(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right, f.metrics);
+                } else {
+                    self.draw_button(&mut pm, b, row, f.pressed_row == Some(row), accent, tile_right);
+                }
             }
         }
 
@@ -175,9 +190,132 @@ impl Renderer {
             } else {
                 page.name.clone()
             };
-            self.draw_strip(&mut pm, &title, pi, cfg.pages.len(), accent);
+            self.draw_strip(&mut pm, &title, pi, pages.len(), accent);
         }
         (pm, layout)
+    }
+
+    /// Écran d'identification : le nom du deck en grand, pour savoir quel FIP est lequel.
+    pub fn render_identify(&mut self, name: &str, subtitle: &str, accent: &str) -> Pixmap {
+        let mut pm = Pixmap::new(W, H).unwrap();
+        let accent = hex(Some(accent)).unwrap_or(Rgb(124, 92, 255));
+        pm.fill(BG_BOTTOM.color(255));
+        if let Some(p) = rounded(10.0, 10.0, W as f32 - 20.0, H as f32 - 20.0, 18.0) {
+            fill_gradient(&mut pm, &p, 10.0, H as f32 - 10.0, accent.mix(Rgb(0, 0, 0), 0.25), accent.mix(Rgb(0, 0, 0), 0.6));
+            stroke(&mut pm, &p, accent.mix(WHITE, 0.3).color(255), 2.0);
+        }
+        let bold = self.fonts.bold.clone();
+        let mut size = 34.0;
+        while size > 14.0 && text_width(&bold, size, name) > W as f32 - 50.0 {
+            size -= 1.0;
+        }
+        let name = ellipsize(&bold, size, name, W as f32 - 50.0);
+        text_centered(&mut pm, &bold, size, W as f32 / 2.0, H as f32 / 2.0 - 10.0, WHITE, &name);
+        let medium = self.fonts.medium.clone();
+        let sub = ellipsize(&medium, 13.0, subtitle, W as f32 - 50.0);
+        text_centered(&mut pm, &medium, 13.0, W as f32 / 2.0, H as f32 / 2.0 + 26.0, WHITE.mix(accent, 0.25), &sub);
+        pm
+    }
+
+    /// Ligne d'information système : libellé, valeur, petite courbe et jauge.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_metric(&mut self, pm: &mut Pixmap, b: &Button, row: usize, pressed: bool, default_accent: Rgb, right: f32, m: &Metrics) {
+        let id = b.metric.as_deref().unwrap_or("");
+        let r = m.reading(id);
+        let accent = hex(b.color.as_deref()).unwrap_or(default_accent);
+        let (x, y, w, h) = tile_rect(row, right);
+        let path = rounded(x, y, w, h, 8.0).unwrap();
+        if pressed {
+            fill_gradient(pm, &path, y, y + h, accent.mix(TILE, 0.55), accent.mix(TILE, 0.75));
+        } else {
+            fill_gradient(pm, &path, y, y + h, TILE.mix(WHITE, 0.035), TILE);
+        }
+        stroke(pm, &path, TILE_EDGE.color(255), 1.0);
+        if let Some(bar) = rounded(x + 3.0, y + 8.0, 3.0, h - 16.0, 1.5) {
+            fill(pm, &bar, accent.color(255));
+        }
+
+        let label = b.label.as_deref().filter(|l| !l.trim().is_empty()).map(str::to_string).unwrap_or(r.label.clone());
+        let bold = self.fonts.bold.clone();
+        let semi = self.fonts.semibold.clone();
+        let medium = self.fonts.medium.clone();
+        let lx = x + 13.0;
+
+        if id == "clock" {
+            text_vcenter(pm, &bold, 19.0, lx, y + h / 2.0, TEXT.color(255), &r.value);
+            if let Some(d) = &r.detail {
+                let dw = text_width(&medium, 12.0, d);
+                text_vcenter(pm, &medium, 12.0, x + w - 12.0 - dw, y + h / 2.0, MUTED.mix(WHITE, 0.25).color(255), d);
+            }
+            return;
+        }
+
+        // Partie gauche : libellé (+ détail) puis valeur.
+        let split = x + w * 0.56;
+        let max_left = split - lx - 6.0;
+        let up = label.to_uppercase();
+        let lw = text_width_spaced(&bold, 10.0, &up, 0.8);
+        draw_text_spaced(pm, &bold, 10.0, lx, y + 13.0, accent.mix(WHITE, 0.35).color(255), &up, 0.8);
+        if let Some(d) = &r.detail {
+            let room = max_left - lw - 6.0;
+            if room > 20.0 {
+                let d = ellipsize(&medium, 10.0, d, room);
+                draw_text(pm, &medium, 10.0, lx + lw + 6.0, y + 13.0, MUTED.color(255), &d);
+            }
+        }
+        let value = ellipsize(&semi, 14.5, &r.value, max_left + 4.0);
+        draw_text(pm, &semi, 14.5, lx, y + 28.5, TEXT.color(255), &value);
+
+        // Partie droite : courbe des 60 dernières secondes et jauge.
+        let (rx0, rx1) = (split + 2.0, x + w - 11.0);
+        let level = r.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+        let gauge = if r.alert && level >= 0.9 {
+            RED
+        } else if r.alert && level >= 0.75 {
+            Rgb(245, 165, 36)
+        } else {
+            accent
+        };
+        if let Some(hist) = m.history.get(id).filter(|h| h.len() >= 2) {
+            let peak = if id == "net" { hist.iter().cloned().fold(0.0f32, f32::max).max(1.0) } else { 1.0 };
+            let (top, bottom) = (y + 6.0, y + 21.0);
+            let n = hist.len();
+            let step = (rx1 - rx0) / (crate::metrics::HISTORY - 1) as f32;
+            let start = rx1 - step * (n - 1) as f32;
+            let mut pb = PathBuilder::new();
+            pb.move_to(start, bottom);
+            for (i, v) in hist.iter().enumerate() {
+                let fy = bottom - (v / peak).clamp(0.0, 1.0) * (bottom - top);
+                pb.line_to(start + step * i as f32, fy);
+            }
+            pb.line_to(rx1, bottom);
+            pb.close();
+            if let Some(area) = pb.finish() {
+                fill(pm, &area, gauge.color(55));
+            }
+            let mut pl = PathBuilder::new();
+            for (i, v) in hist.iter().enumerate() {
+                let fy = bottom - (v / peak).clamp(0.0, 1.0) * (bottom - top);
+                if i == 0 {
+                    pl.move_to(start, fy);
+                } else {
+                    pl.line_to(start + step * i as f32, fy);
+                }
+            }
+            if let Some(line) = pl.finish() {
+                stroke(pm, &line, gauge.mix(WHITE, 0.15).color(220), 1.2);
+            }
+        }
+        if r.fraction.is_some() {
+            if let Some(track) = rounded(rx0, y + 24.5, rx1 - rx0, 4.0, 2.0) {
+                fill(pm, &track, Rgb(44, 48, 60).color(255));
+            }
+            if level > 0.0 {
+                if let Some(bar) = rounded(rx0, y + 24.5, ((rx1 - rx0) * level).max(4.0), 4.0, 2.0) {
+                    fill(pm, &bar, gauge.color(255));
+                }
+            }
+        }
     }
 
     fn draw_button(&mut self, pm: &mut Pixmap, b: &Button, row: usize, pressed: bool, default_accent: Rgb, right: f32) {
@@ -643,8 +781,9 @@ mod tests {
         let snap = DiscordSnapshot::disabled();
         let mut r = Renderer::new(std::env::temp_dir());
         let out = std::env::var("FLIPDECK_RENDER_OUT").ok();
-        for i in 0..cfg.pages.len() {
-            let (pm, _) = r.render(&Frame { cfg: &cfg, page_index: i, pressed_row: if i == 0 { Some(1) } else { None }, discord: &snap, selected_member: None, highlight_row: None });
+        let deck = &cfg.decks[0];
+        for i in 0..deck.pages.len() {
+            let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: i, pressed_row: if i == 0 { Some(1) } else { None }, discord: &snap, selected_member: None, highlight_row: None, metrics: &Metrics::default() });
             assert_eq!(to_fip_bgr(&pm).len(), 320 * 240 * 3);
             if let Some(dir) = &out {
                 pm.save_png(format!("{dir}/page{i}.png")).unwrap();
@@ -658,9 +797,31 @@ mod tests {
         for (i, n) in ["Alice", "Bob le bricoleur", "Chloé", "Damien", "Eve"].iter().enumerate() {
             snap.members.push(VoiceMember { id: i.to_string(), name: n.to_string(), volume: [100, 140, 60, 100, 0][i], local_mute: i == 4, self_mute: i == 2, speaking: i == 1 });
         }
-        let (pm, _) = r.render(&Frame { cfg: &cfg, page_index: 1, pressed_row: None, discord: &snap, selected_member: Some("1"), highlight_row: None });
+        let (pm, _) = r.render(&Frame { cfg: &cfg, deck, page_index: 1, pressed_row: None, discord: &snap, selected_member: Some("1"), highlight_row: None, metrics: &Metrics::default() });
         if let Some(dir) = &out {
             pm.save_png(format!("{dir}/discord.png")).unwrap();
+        }
+
+        // Page système avec des mesures fictives
+        let mut m = Metrics { cpu: Some(37.0), ram_used: 21 << 30, ram_total: 32 << 30, gpu: Some(93.0), gpu_name: Some("NVIDIA GeForce RTX 3080".into()),
+            vram_used: Some(9 << 30), vram_total: Some(10 << 30), net_down: 3_400_000.0, net_up: 220_000.0, disk_free: 412 << 30, disk_total: 1000 << 30, ..Default::default() };
+        for i in 0..60 {
+            let t = i as f32 / 6.0;
+            m.history.entry("cpu").or_default().push_back(0.3 + 0.2 * t.sin());
+            m.history.entry("ram").or_default().push_back(0.66);
+            m.history.entry("gpu").or_default().push_back((0.6 + 0.35 * (t * 0.7).cos()).clamp(0.0, 1.0));
+            m.history.entry("vram").or_default().push_back(0.9);
+            m.history.entry("net").or_default().push_back(1_000_000.0 * (1.0 + (t * 1.3).sin()));
+        }
+        let mut sys = cfg.clone();
+        let page = &mut sys.decks[0].pages[0];
+        page.name = "Système".into();
+        for (b, id) in page.buttons.iter_mut().zip(["cpu", "ram", "gpu", "vram", "net", "clock"]) {
+            *b = crate::config::Button { metric: Some(id.into()), ..Default::default() };
+        }
+        let (pm, _) = r.render(&Frame { cfg: &sys, deck: &sys.decks[0], page_index: 0, pressed_row: None, discord: &snap, selected_member: None, highlight_row: None, metrics: &m });
+        if let Some(dir) = &out {
+            pm.save_png(format!("{dir}/system.png")).unwrap();
         }
     }
 }

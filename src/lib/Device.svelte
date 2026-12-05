@@ -17,20 +17,22 @@
   // Aperçu rendu par le backend (exactement ce que le FIP affichera).
   $effect(() => {
     const cfg = $state.snapshot(app.config) as DeckConfig | null;
+    const deckId = app.deck?.id ?? "";
     const page = app.pageIndex;
     const row = app.selectedRow;
     void app.discord; // la page Discord dépend de l'état vocal
+    void app.metricsTick; // les lignes d'information système changent chaque seconde
     if (!cfg) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const id = ++seq;
-      const url = await api.renderPreview(cfg, page, row);
+      const url = await api.renderPreview(cfg, deckId, page, row);
       if (id === seq) src = url;
     }, 40);
   });
 
   const page = $derived(app.page);
-  const knobs = $derived(app.config?.knobs);
+  const knobs = $derived(app.deck?.knobs);
   const isDiscord = $derived(page?.type === "discord");
   const arrowsCaptured = $derived((app.config?.display.arrows ?? "pages") !== "system");
   const arrowsInverted = $derived(app.config?.display.arrows === "pages-inverted");
@@ -38,7 +40,7 @@
   function lit(i: number) {
     const b = page?.buttons[i];
     if (!b) return false;
-    if (b.action || b.label?.trim()) return true;
+    if (b.action || b.label?.trim() || b.metric) return true;
     return isDiscord && (app.discord?.members.length ?? 0) > 0;
   }
 
@@ -49,7 +51,7 @@
   }
 
   function step(delta: number) {
-    const n = app.config?.pages.length ?? 1;
+    const n = app.deck?.pages.length ?? 1;
     app.pageIndex = (app.pageIndex + delta + n) % n;
   }
 
@@ -112,7 +114,7 @@
 
       <!-- Molettes -->
       <div class="mt-6 flex items-center justify-between px-1">
-        {@render knob("left", "Molette gauche", isDiscord ? "Choisir une personne" : `${describe(knobs?.left.counterClockwise)} · ${describe(knobs?.left.clockwise)}`)}
+        {@render knob("left", "Molette gauche", isDiscord ? "Choisir une personne" : `${describe(knobs?.left.counterClockwise, app.config?.decks)} · ${describe(knobs?.left.clockwise, app.config?.decks)}`)}
 
         <!-- Flèches de page, entre les deux molettes comme sur le FIP -->
         <div class="flex flex-col items-center gap-1.5">
@@ -131,7 +133,7 @@
           <span class="font-mono text-[9.5px] tracking-[0.25em] text-ink-500 uppercase">Page</span>
         </div>
 
-        {@render knob("right", "Molette droite", isDiscord ? "Volume de la personne" : `${describe(knobs?.right.counterClockwise)} · ${describe(knobs?.right.clockwise)}`)}
+        {@render knob("right", "Molette droite", isDiscord ? "Volume de la personne" : `${describe(knobs?.right.counterClockwise, app.config?.decks)} · ${describe(knobs?.right.clockwise, app.config?.decks)}`)}
       </div>
     </div>
   </div>

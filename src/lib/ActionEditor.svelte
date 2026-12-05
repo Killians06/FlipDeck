@@ -15,6 +15,12 @@
   const types = $derived(depth > 0 ? ACTION_TYPES.filter((t) => t.type !== "multi") : ACTION_TYPES);
   let expanded = $state<number | null>(null);
 
+  /** Pages du deck visé par une action Page (celui en cours d'édition par défaut). */
+  function pageTargets(deckId?: string) {
+    const decks = app.config?.decks ?? [];
+    return (decks.find((d) => d.id === deckId) ?? app.deck)?.pages ?? [];
+  }
+
   function setType(t: ActionType) {
     if (action?.type === t) return;
     action = defaultAction(t);
@@ -87,14 +93,38 @@
           <textarea class="input" rows="4" bind:value={action.text} placeholder="Cordialement,&#10;Killians"></textarea>
         </div>
       {:else if action.type === "page"}
+        {#if (app.config?.decks.length ?? 0) > 1}
+          <div>
+            <span class="label">Sur quel FIP</span>
+            <select
+              class="input"
+              value={action.deck ?? ""}
+              onchange={(e) => {
+                if (action?.type !== "page") return;
+                const v = (e.currentTarget as HTMLSelectElement).value;
+                action.deck = v || undefined;
+                // Un numéro de page n'a de sens que pour le FIP choisi.
+                if (!["next", "prev"].includes(action.target)) action.target = "next";
+              }}
+            >
+              <option value="">Ce FIP (celui où l'action est déclenchée)</option>
+              {#each app.config?.decks ?? [] as d}
+                <option value={d.id}>{d.name}{d.id === app.deck?.id ? " (ce deck)" : ""}</option>
+              {/each}
+              <option value="all">Tous les FIP</option>
+            </select>
+          </div>
+        {/if}
         <div>
           <span class="label">Aller à</span>
           <select class="input" bind:value={action.target}>
             <option value="next">Page suivante</option>
             <option value="prev">Page précédente</option>
-            {#each app.config?.pages ?? [] as p, i}
-              <option value={String(i + 1)}>{i + 1}. {p.name}</option>
-            {/each}
+            {#if action.deck !== "all"}
+              {#each pageTargets(action.deck) as p, i}
+                <option value={String(i + 1)}>{i + 1}. {p.name}</option>
+              {/each}
+            {/if}
           </select>
         </div>
       {:else if action.type === "discord"}
@@ -125,7 +155,7 @@
                 <span class="grid size-5 place-items-center rounded-full bg-white/6 text-[10px] font-bold text-ink-300">{i + 1}</span>
                 <button class="flex min-w-0 flex-1 items-center gap-2 text-left text-[12.5px]" onclick={() => (expanded = expanded === i ? null : i)}>
                   <ActionIcon type={step.type} size={14} class="shrink-0 text-accent-soft" />
-                  <span class="truncate text-ink-200">{describe(step)}</span>
+                  <span class="truncate text-ink-200">{describe(step, app.config?.decks)}</span>
                 </button>
                 <button class="btn btn-ghost btn-icon !h-7 !w-7" title="Monter" onclick={() => moveStep(i, -1)}><ChevronUp size={14} /></button>
                 <button class="btn btn-ghost btn-icon !h-7 !w-7" title="Descendre" onclick={() => moveStep(i, 1)}><ChevronDown size={14} /></button>

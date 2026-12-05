@@ -10,6 +10,7 @@
   import ChevronDown from "@lucide/svelte/icons/chevron-down";
   import Headphones from "@lucide/svelte/icons/headphones";
   import MousePointer from "@lucide/svelte/icons/mouse-pointer-click";
+  import { METRICS, metricLabel } from "./metrics";
 
   const row = $derived(app.selectedRow);
   const page = $derived(app.page);
@@ -56,8 +57,40 @@
       {/if}
 
       <section>
-        <span class="label">Libellé</span>
-        <input class="input" bind:value={btn.label} placeholder={page.type === "discord" ? "Vide = membre du salon" : "Ex. Lecture / Pause"} maxlength="40" />
+        <span class="label">Affiche</span>
+        <div class="seg">
+          <button aria-pressed={!btn.metric} onclick={() => { if (btn) btn.metric = undefined; }}>Un bouton</button>
+          <button aria-pressed={!!btn.metric} onclick={() => { if (btn && !btn.metric) btn.metric = "cpu"; }}>Une info système</button>
+        </div>
+        {#if btn.metric}
+          <div class="mt-2.5 grid grid-cols-4 gap-1.5">
+            {#each METRICS as m (m.id)}
+              {@const Icon = m.icon}
+              <button
+                class="flex h-[54px] flex-col items-center justify-center gap-1 rounded-[10px] border text-[11.5px] font-medium transition
+                  {btn.metric === m.id ? 'border-accent/60 bg-accent/12 text-ink-100 shadow-[0_0_16px_-6px_rgb(124_92_255)]' : 'border-white/6 bg-ink-900 text-ink-400 hover:border-white/14 hover:text-ink-200'}"
+                title={m.hint}
+                onclick={() => { if (btn) btn.metric = m.id; }}
+              >
+                <Icon size={16} strokeWidth={1.9} class={btn.metric === m.id ? "text-accent-soft" : ""} />
+                {m.label}
+              </button>
+            {/each}
+          </div>
+          <p class="mt-2 text-[11.5px] leading-snug text-ink-500">
+            Mis à jour chaque seconde. GPU et VRAM viennent des compteurs de Windows (NVIDIA, AMD ou Intel).
+          </p>
+        {/if}
+      </section>
+
+      <section>
+        <span class="label">{btn.metric ? "Titre" : "Libellé"}</span>
+        <input
+          class="input"
+          bind:value={btn.label}
+          placeholder={btn.metric ? metricLabel(btn.metric) : page.type === "discord" ? "Vide = membre du salon" : "Ex. Lecture / Pause"}
+          maxlength="40"
+        />
       </section>
 
       <section>
@@ -65,13 +98,15 @@
         <ColorPicker bind:value={btn.color} fallback={app.config?.display.accent} />
       </section>
 
-      <section>
-        <span class="label">Icône</span>
-        <IconPicker bind:value={btn.icon} />
-      </section>
+      {#if !btn.metric}
+        <section>
+          <span class="label">Icône</span>
+          <IconPicker bind:value={btn.icon} />
+        </section>
+      {/if}
 
       <section>
-        <span class="label">Action</span>
+        <span class="label">{btn.metric ? "Action à l'appui (facultatif)" : "Action"}</span>
         <ActionEditor bind:action={btn.action} allowNone />
       </section>
     </div>

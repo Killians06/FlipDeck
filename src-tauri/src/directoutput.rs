@@ -58,6 +58,9 @@ mod imp {
         register_page_cb: unsafe extern "system" fn(*mut c_void, PageCb, *mut c_void) -> i32,
         register_button_cb: unsafe extern "system" fn(*mut c_void, SoftButtonCb, *mut c_void) -> i32,
         get_device_type: unsafe extern "system" fn(*mut c_void, *mut Guid) -> i32,
+        // Absents des très anciennes versions du driver : facultatifs.
+        get_serial: Option<unsafe extern "system" fn(*mut c_void, *mut u16, u32) -> i32>,
+        get_instance: Option<unsafe extern "system" fn(*mut c_void, *mut Guid) -> i32>,
         // Signature réelle (exemple officiel du SDK) : pas de nom de page, malgré l'en-tête.
         add_page: unsafe extern "system" fn(*mut c_void, u32, u32) -> i32,
         remove_page: unsafe extern "system" fn(*mut c_void, u32) -> i32,
@@ -118,6 +121,8 @@ mod imp {
                 register_page_cb: sym!("DirectOutput_RegisterPageCallback"),
                 register_button_cb: sym!("DirectOutput_RegisterSoftButtonCallback"),
                 get_device_type: sym!("DirectOutput_GetDeviceType"),
+                get_serial: lib.get(b"DirectOutput_GetSerialNumber\0").ok().map(|f| *f),
+                get_instance: lib.get(b"DirectOutput_GetDeviceInstance\0").ok().map(|f| *f),
                 add_page: sym!("DirectOutput_AddPage"),
                 remove_page: sym!("DirectOutput_RemovePage"),
                 set_led: sym!("DirectOutput_SetLed"),
@@ -161,6 +166,28 @@ mod imp {
 
     extern "system" fn on_page(dev: *mut c_void, page: u32, activated: u8, _ctx: *mut c_void) {
         post(Msg::PageActivated(dev as Device, page, activated != 0));
+    }
+
+    /// Identifiant stable du FIP : numéro de série, sinon GUID d'instance DirectInput.
+    pub fn serial(dev: Device) -> String {
+        if let Ok(a) = api() {
+            if let Some(f) = a.get_serial {
+                let mut buf = [0u16; 64];
+                let hr = unsafe { f(dev as *mut c_void, buf.as_mut_ptr(), buf.len() as u32) };
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                let s = String::from_utf16_lossy(&buf[..len]).trim().to_string();
+                if hr == S_OK && !s.is_empty() {
+                    return s;
+                }
+            }
+            if let Some(f) = a.get_instance {
+                let mut g = Guid::default();
+                if unsafe { f(dev as *mut c_void, &mut g) } == S_OK && g != Guid::default() {
+                    return g.to_string();
+                }
+            }
+        }
+        format!("handle-{dev:X}")
     }
 
     pub fn is_fip(dev: Device) -> bool {
@@ -242,6 +269,9 @@ mod imp {
     }
     pub fn is_fip(_: Device) -> bool {
         false
+    }
+    pub fn serial(dev: Device) -> String {
+        format!("handle-{dev:X}")
     }
     pub fn register(_: Device) -> anyhow::Result<()> {
         Ok(())

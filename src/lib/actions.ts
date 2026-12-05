@@ -1,4 +1,4 @@
-import type { Action, ActionType } from "./api";
+import type { Action, ActionType, Deck } from "./api";
 
 export const ACTION_TYPES: { type: ActionType; label: string; hint: string }[] = [
   { type: "keys", label: "Raccourci", hint: "Combinaison de touches" },
@@ -40,7 +40,8 @@ export function defaultAction(type: ActionType): Action {
   }
 }
 
-export function describe(a: Action | null | undefined): string {
+/** Résumé d'une action. `decks` permet de nommer le FIP visé par une action Page. */
+export function describe(a: Action | null | undefined, decks?: Deck[]): string {
   if (!a) return "Aucune action";
   switch (a.type) {
     case "keys": return a.keys || "Raccourci vide";
@@ -48,8 +49,12 @@ export function describe(a: Action | null | undefined): string {
     case "run": return a.path ? a.path.split(/[\\/]/).pop()! : "Programme";
     case "url": return a.url.replace(/^https?:\/\//, "");
     case "text": return a.text ? `« ${a.text.split("\n")[0]} »` : "Texte vide";
-    case "page":
-      return a.target === "next" ? "Page suivante" : a.target === "prev" ? "Page précédente" : `Page ${a.target}`;
+    case "page": {
+      const what = a.target === "next" ? "Page suivante" : a.target === "prev" ? "Page précédente" : `Page ${a.target}`;
+      if (!a.deck) return what;
+      if (a.deck === "all") return `${what} · tous les FIP`;
+      return `${what} · ${decks?.find((d) => d.id === a.deck)?.name ?? "FIP supprimé"}`;
+    }
     case "multi": return `${a.steps.length} étape${a.steps.length > 1 ? "s" : ""}`;
     case "discord": return DISCORD_CMDS.find((d) => d.value === a.command)?.label ?? a.command;
   }

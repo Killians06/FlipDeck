@@ -7,6 +7,7 @@ mod voice;
 mod engine;
 mod input;
 mod logger;
+mod metrics;
 mod render;
 
 use base64::Engine as _;
@@ -40,6 +41,7 @@ pub struct Shared {
     preview: Mutex<render::Renderer>,
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
     engine: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pub metrics: metrics::Shared,
 }
 
 type S<'a> = State<'a, Arc<Shared>>;
@@ -60,7 +62,7 @@ fn reload_from_disk(shared: &Arc<Shared>) {
     match DeckConfig::load(&shared.paths.config_file) {
         Ok(c) => {
             if **shared.config.read() != c {
-                log::info!("Config rechargée : {} page(s)", c.pages.len());
+                log::info!("Config rechargée : {} FIP, {} page(s)", c.decks.len(), c.decks.iter().map(|d| d.pages.len()).sum::<usize>());
                 apply_config(shared, c, true);
             }
         }
@@ -169,18 +171,21 @@ fn get_status(s: S) -> StatusPayload {
 
 /// Aperçu de l'écran du FIP pour une config (éventuellement non enregistrée).
 #[tauri::command]
-fn render_preview(s: S, config: DeckConfig, page: usize, highlight: Option<usize>, pressed: Option<usize>) -> String {
+fn render_preview(s: S, config: DeckConfig, deck: String, page: usize, highlight: Option<usize>, pressed: Option<usize>) -> String {
     let mut cfg = config;
     cfg.normalize();
     let snap = s.discord.snapshot();
     let selected = snap.members.first().map(|m| m.id.clone());
+    let deck = cfg.deck(&deck).unwrap_or(&cfg.decks[0]);
     let (pm, _) = s.preview.lock().render(&render::Frame {
         cfg: &cfg,
-        page_index: page.min(cfg.pages.len() - 1),
+        deck,
+        page_index: page.min(deck.pages.len() - 1),
         pressed_row: pressed,
         discord: &snap,
         selected_member: selected.as_deref(),
         highlight_row: highlight,
+        metrics: &s.metrics.read().clone(),
     });
     let png = pm.encode_png().unwrap_or_default();
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
@@ -197,8 +202,41 @@ fn test_action(s: S, action: Action) -> Result<(), String> {
 
 /// Affiche une page sur tous les FIP branchés.
 #[tauri::command]
-fn show_page(s: S, page: usize) {
-    let _ = s.tx.send(Msg::GoToPage(None, (page + 1).to_string()));
+fn show_page(s: S, deck: String, page: usize) {
+    let _ = s.tx.send(Msg::GoToPage { origin: None, deck: Some(deck), target: (page + 1).to_string() });
+}
+
+/// Affiche le nom du deck en grand sur son FIP pendant quelques secondes.
+#[tauri::command]
+fn identify(s: S, deck: String) {
+    let _ = s.tx.send(Msg::Identify(deck));
+}
+
+/// Deck associé à ce FIP (numéro de série). S'il n'y en a pas, le premier deck libre
+/// lui est associé, ou un nouveau deck est créé. La config est enregistrée si elle change.
+pub fn bind_deck(shared: &Arc<Shared>, serial: &str) -> String {
+    let current = shared.config.read().clone();
+    if let Some(d) = current.decks.iter().find(|d| d.serial.as_deref() == Some(serial)) {
+        return d.id.clone();
+    }
+    let mut cfg = (*current).clone();
+    let idx = match cfg.decks.iter().position(|d| d.serial.is_none()) {
+        Some(i) => i,
+        None => {
+            cfg.decks.push(config::Deck::new(format!("FIP {}", cfg.decks.len() + 1)));
+            cfg.decks.len() - 1
+        }
+    };
+    cfg.decks[idx].serial = Some(serial.to_string());
+    cfg.normalize();
+    let id = cfg.decks[idx].id.clone();
+    log::info!("FIP n° {serial} associé à « {} »", cfg.decks[idx].name);
+    if let Err(e) = cfg.save(&shared.paths.config_file) {
+        log::warn!("Enregistrement de l'association impossible : {e:#}");
+    }
+    *shared.config.write() = Arc::new(cfg.clone());
+    let _ = shared.app.emit("config-updated", cfg);
+    id
 }
 
 #[derive(Serialize)]
@@ -427,7 +465,7 @@ pub fn run() {
                 let _ = c.save(&paths.config_file);
                 c
             };
-            log::info!("Config chargée : {} page(s)", config.pages.len());
+            log::info!("Config chargée : {} FIP, {} page(s)", config.decks.len(), config.decks.iter().map(|d| d.pages.len()).sum::<usize>());
 
             let (tx, rx) = mpsc::channel();
             let discord = {
@@ -452,11 +490,24 @@ pub fn run() {
                 tx,
                 watcher: Mutex::new(None),
                 engine: Mutex::new(None),
+                metrics: Default::default(),
             });
             app.manage(shared.clone());
 
             shared.discord.configure(&config.discord);
             *shared.engine.lock() = Some(engine::spawn(shared.clone(), rx));
+            {
+                // Mesures système : seulement si une page en affiche.
+                let (s1, s2) = (shared.clone(), shared.clone());
+                metrics::spawn(
+                    shared.metrics.clone(),
+                    move || s1.config.read().decks.iter().any(|d| d.pages.iter().any(|p| p.buttons.iter().any(|b| b.metric.is_some()))),
+                    move || {
+                        let _ = s2.tx.send(Msg::MetricsChanged);
+                        let _ = s2.app.emit("metrics", ());
+                    },
+                );
+            }
             watch_config(&shared);
             build_tray(app)?;
 
@@ -480,6 +531,7 @@ pub fn run() {
             render_preview,
             test_action,
             show_page,
+            identify,
             list_icons,
             import_icon,
             delete_icon,

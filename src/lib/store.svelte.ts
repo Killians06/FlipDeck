@@ -1,5 +1,5 @@
 import { updates } from "./updates.svelte";
-import { api, on, type DeckConfig, type DiscordSnapshot, type IconInfo, type LogLine, type StatusPayload, type Page } from "./api";
+import { api, on, type Deck, type DeckConfig, type DiscordSnapshot, type IconInfo, type LogLine, type StatusPayload, type Page } from "./api";
 
 export type View = "deck" | "discord" | "settings" | "logs";
 
@@ -21,7 +21,10 @@ class AppState {
   logs = $state<LogLine[]>([]);
   toasts = $state<Toast[]>([]);
 
+  /** Incrémenté à chaque nouvelle mesure système (pour rafraîchir l'aperçu). */
+  metricsTick = $state(0);
   view = $state<View>("deck");
+  deckIndex = $state(0);
   pageIndex = $state(0);
   selectedRow = $state<number | null>(0);
   saveState = $state<"saved" | "pending" | "saving" | "error">("saved");
@@ -29,14 +32,34 @@ class AppState {
   #suppress = true; // ignore la prochaine modification (chargement / rechargement externe)
   #timer: ReturnType<typeof setTimeout> | undefined;
 
-  get page(): Page | undefined {
-    const c = this.config;
-    if (!c || c.pages.length === 0) return undefined;
-    return c.pages[Math.min(this.pageIndex, c.pages.length - 1)];
+  /** Le deck (FIP) en cours d'édition. */
+  get deck(): Deck | undefined {
+    const d = this.config?.decks;
+    if (!d || d.length === 0) return undefined;
+    return d[Math.min(this.deckIndex, d.length - 1)];
   }
 
+  get page(): Page | undefined {
+    const d = this.deck;
+    if (!d || d.pages.length === 0) return undefined;
+    return d.pages[Math.min(this.pageIndex, d.pages.length - 1)];
+  }
+
+  /** Pages affichées en ce moment sur le FIP du deck courant. */
   get livePages(): Set<number> {
-    return new Set(this.status?.engine.panels.map((p) => p.page) ?? []);
+    const id = this.deck?.id;
+    return new Set(this.status?.engine.panels.filter((p) => p.deck === id).map((p) => p.page) ?? []);
+  }
+
+  isConnected(deckId: string): boolean {
+    return this.status?.engine.panels.some((p) => p.deck === deckId) ?? false;
+  }
+
+  selectDeck(i: number) {
+    if (i === this.deckIndex) return;
+    this.deckIndex = i;
+    this.pageIndex = 0;
+    this.selectedRow = 0;
   }
 
   async init() {
@@ -52,9 +75,20 @@ class AppState {
       if (this.status) this.status.engine = e;
     });
     on<DiscordSnapshot>("discord", (d) => (this.discord = d));
+    on<null>("metrics", () => {
+      if (this.page?.buttons.some((b) => b.metric)) this.metricsTick++;
+    });
     on<LogLine>("log", (l) => {
       this.logs.push(l);
       if (this.logs.length > 800) this.logs.splice(0, this.logs.length - 800);
+    });
+    // Association d'un FIP à un deck par le moteur : on reprend la config sans prévenir.
+    on<DeckConfig>("config-updated", (c) => {
+      const id = this.deck?.id;
+      this.#suppress = true;
+      this.config = c;
+      const i = c.decks.findIndex((d) => d.id === id);
+      this.deckIndex = i >= 0 ? i : 0;
     });
     on<DeckConfig>("config-reloaded", (c) => {
       this.#suppress = true;
@@ -95,7 +129,8 @@ class AppState {
   replaceConfig(c: DeckConfig) {
     this.#suppress = true;
     this.config = c;
-    this.pageIndex = Math.min(this.pageIndex, c.pages.length - 1);
+    this.deckIndex = Math.min(this.deckIndex, c.decks.length - 1);
+    this.pageIndex = Math.min(this.pageIndex, c.decks[this.deckIndex].pages.length - 1);
   }
 
   async refreshIcons() {
@@ -110,37 +145,85 @@ class AppState {
 
   // ───── Pages ─────
 
+  /** Page « Système » : une information par ligne (CPU, RAM, GPU, VRAM, réseau, heure). */
+  addSystemPage(metrics: string[]) {
+    const deck = this.deck;
+    if (!deck) return;
+    deck.pages.push({ id: uid(), name: "Système", type: "buttons", buttons: metrics.map((m) => ({ metric: m })) });
+    this.pageIndex = deck.pages.length - 1;
+    this.selectedRow = 0;
+  }
+
   addPage(type: Page["type"]) {
-    if (!this.config) return;
-    const n = this.config.pages.length + 1;
+    const deck = this.deck;
+    if (!deck) return;
+    const n = deck.pages.length + 1;
     const buttons = Array.from({ length: 6 }, () => ({}));
     if (type === "discord") {
       buttons[4] = { label: "Mon micro", color: "#F23F43", action: { type: "discord", command: "mute" } };
       buttons[5] = { label: "Page suivante", color: "#6E7480", action: { type: "page", target: "next" } };
     }
-    this.config.pages.push({ id: uid(), name: type === "discord" ? "Discord" : `Page ${n}`, type, buttons });
-    this.pageIndex = this.config.pages.length - 1;
+    deck.pages.push({ id: uid(), name: type === "discord" ? "Discord" : `Page ${n}`, type, buttons });
+    this.pageIndex = deck.pages.length - 1;
     this.selectedRow = type === "discord" ? 4 : 0;
   }
 
   duplicatePage(i: number) {
-    if (!this.config) return;
-    const p = $state.snapshot(this.config.pages[i]) as Page;
-    this.config.pages.splice(i + 1, 0, { ...p, id: uid(), name: `${p.name} (copie)` });
+    const deck = this.deck;
+    if (!deck) return;
+    const p = $state.snapshot(deck.pages[i]) as Page;
+    deck.pages.splice(i + 1, 0, { ...p, id: uid(), name: `${p.name} (copie)` });
     this.pageIndex = i + 1;
   }
 
   deletePage(i: number) {
-    if (!this.config || this.config.pages.length <= 1) return;
-    this.config.pages.splice(i, 1);
-    this.pageIndex = Math.max(0, Math.min(this.pageIndex, this.config.pages.length - 1));
+    const deck = this.deck;
+    if (!deck || deck.pages.length <= 1) return;
+    deck.pages.splice(i, 1);
+    this.pageIndex = Math.max(0, Math.min(this.pageIndex, deck.pages.length - 1));
   }
 
   movePage(from: number, to: number) {
-    if (!this.config || from === to) return;
-    const [p] = this.config.pages.splice(from, 1);
-    this.config.pages.splice(to, 0, p);
+    const deck = this.deck;
+    if (!deck || from === to) return;
+    const [p] = deck.pages.splice(from, 1);
+    deck.pages.splice(to, 0, p);
     this.pageIndex = to;
+  }
+
+  // ───── Decks (un par FIP) ─────
+
+  addDeck() {
+    if (!this.config) return;
+    const n = this.config.decks.length + 1;
+    const knobs = $state.snapshot(this.deck?.knobs) ?? {
+      left: { clockwise: { type: "page", target: "next" }, counterClockwise: { type: "page", target: "prev" } },
+      right: { clockwise: { type: "media", media: "volup" }, counterClockwise: { type: "media", media: "voldown" } },
+    };
+    this.config.decks.push({
+      id: uid(),
+      name: `FIP ${n}`,
+      pages: [{ id: uid(), name: "Page 1", type: "buttons", buttons: Array.from({ length: 6 }, () => ({})) }],
+      knobs: knobs as Deck["knobs"],
+    });
+    this.selectDeck(this.config.decks.length - 1);
+  }
+
+  deleteDeck(i: number) {
+    if (!this.config || this.config.decks.length <= 1) return;
+    this.config.decks.splice(i, 1);
+    this.deckIndex = Math.min(this.deckIndex, this.config.decks.length - 1);
+    this.pageIndex = 0;
+  }
+
+  /** Associe un FIP (numéro de série) à un deck ; le deck qui l'avait récupère l'ancien FIP. */
+  assignSerial(deckIndex: number, serial: string | undefined) {
+    const decks = this.config?.decks;
+    if (!decks) return;
+    const previous = decks[deckIndex].serial;
+    const other = decks.find((d, i) => i !== deckIndex && serial && d.serial === serial);
+    if (other) other.serial = previous;
+    decks[deckIndex].serial = serial;
   }
 
   // ───── Boutons ─────

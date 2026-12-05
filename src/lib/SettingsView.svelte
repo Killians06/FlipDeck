@@ -99,13 +99,22 @@
     <!-- Molettes -->
     {#if cfg}
       <section class="space-y-3">
-        <div>
-          <h2 class="text-[15px] font-semibold">Molettes</h2>
-          <p class="text-[12.5px] text-ink-400">Sur les pages de boutons. Sur une page Discord, elles choisissent une personne et règlent son volume.</p>
+        <div class="flex items-end gap-4">
+          <div class="flex-1">
+            <h2 class="text-[15px] font-semibold">Molettes{cfg.decks.length > 1 ? ` · ${app.deck?.name}` : ""}</h2>
+            <p class="text-[12.5px] text-ink-400">Sur les pages de boutons. Sur une page Discord, elles choisissent une personne et règlent son volume.</p>
+          </div>
+          {#if cfg.decks.length > 1}
+            <div class="seg max-w-[360px]">
+              {#each cfg.decks as d, i (d.id)}
+                <button aria-pressed={app.deckIndex === i} class="truncate px-2" onclick={() => app.selectDeck(i)}>{d.name}</button>
+              {/each}
+            </div>
+          {/if}
         </div>
         <div class="grid grid-cols-2 gap-3">
           {#each [["left", "Molette gauche"], ["right", "Molette droite"]] as [side, title]}
-            {@const knob = cfg.knobs[side as "left" | "right"] as Knob}
+            {@const knob = app.deck!.knobs[side as "left" | "right"] as Knob}
             <div class="panel p-4">
               <div class="mb-3 text-[13px] font-semibold">{title}</div>
               {#each DIRS as { dir, label, Icon }}
@@ -116,7 +125,7 @@
                     <Icon size={15} class="text-ink-400" />
                     <div class="min-w-0 flex-1">
                       <div class="text-[11px] text-ink-400">{label}</div>
-                      <div class="flex items-center gap-1.5 truncate text-[13px]"><ActionIcon type={a?.type} size={13} class="text-accent-soft" /> {describe(a)}</div>
+                      <div class="flex items-center gap-1.5 truncate text-[13px]"><ActionIcon type={a?.type} size={13} class="text-accent-soft" /> {describe(a, cfg.decks)}</div>
                     </div>
                   </button>
                   {#if open === key}

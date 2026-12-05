@@ -7,6 +7,9 @@
   import Plus from "@lucide/svelte/icons/plus";
   import Layers from "@lucide/svelte/icons/layers";
   import GripVertical from "@lucide/svelte/icons/grip-vertical";
+  import DeckList from "./DeckList.svelte";
+  import Activity from "@lucide/svelte/icons/activity";
+  import { SYSTEM_PAGE_METRICS } from "./metrics";
 
   const nav: { id: View; label: string; icon: typeof LayoutGrid }[] = [
     { id: "deck", label: "Deck", icon: LayoutGrid },
@@ -48,8 +51,12 @@
 
   <div class="mx-4 h-px bg-white/5"></div>
 
+  <DeckList />
+
   <div class="flex items-center justify-between px-5 pt-4 pb-2">
-    <span class="text-[11px] font-semibold tracking-[0.08em] text-ink-400 uppercase">Pages</span>
+    <span class="min-w-0 truncate text-[11px] font-semibold tracking-[0.08em] text-ink-400 uppercase">
+      Pages{(app.config?.decks.length ?? 0) > 1 ? ` · ${app.deck?.name ?? ""}` : ""}
+    </span>
     <div class="relative">
       <button class="btn btn-ghost btn-icon !h-7 !w-7" title="Ajouter une page" onclick={() => (addOpen = !addOpen)}>
         <Plus size={15} />
@@ -65,13 +72,17 @@
             <Headphones size={15} class="text-[#aab2ff]" />
             <div><div class="font-medium">Page Discord</div><div class="text-[11.5px] text-ink-400">Volume par personne</div></div>
           </button>
+          <button class="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-white/5" onclick={() => { app.addSystemPage(SYSTEM_PAGE_METRICS); app.view = "deck"; addOpen = false; }}>
+            <Activity size={15} class="text-ok" />
+            <div><div class="font-medium">Page système</div><div class="text-[11.5px] text-ink-400">CPU, RAM, GPU, VRAM…</div></div>
+          </button>
         </div>
       {/if}
     </div>
   </div>
 
   <ol class="flex-1 space-y-0.5 overflow-y-auto px-3 pb-3">
-    {#each app.config?.pages ?? [] as p, i (p.id)}
+    {#each app.deck?.pages ?? [] as p, i (p.id)}
       {@const active = app.view === "deck" && app.pageIndex === i}
       <li
         draggable="true"

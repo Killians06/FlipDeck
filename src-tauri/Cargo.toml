@@ -1,6 +1,6 @@
 [package]
 name = "flipdeck"
-version = "0.1.4"
+version = "0.2.0"
 description = "Mini Stream Deck sur Logitech Flight Instrument Panel"
 authors = ["Killians"]
 edition = "2021"
@@ -31,6 +31,7 @@ notify = "8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["default-tls", "json", "charset", "http2"] }
 tiny-skia = "0.11"
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network"] }
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp", "webp"] }
 
@@ -42,6 +43,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_System_Threading",
+  "Win32_System_Performance",
   "Win32_UI_WindowsAndMessaging",
 ] }
 

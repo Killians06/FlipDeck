@@ -1,7 +1,7 @@
 //! Moteur : un thread qui possède l'état de chaque FIP branché.
 //! Les callbacks du driver, Discord, le watcher de config et l'interface lui envoient des [`Msg`].
 
-use crate::config::{Action, DeckConfig, PageKind, ROWS};
+use crate::config::{Action, Deck, DeckConfig, PageKind, ROWS};
 use crate::directoutput::{self as dout, Device};
 use crate::discord::DiscordLayout;
 use crate::render::{Frame, Renderer};
@@ -43,8 +43,13 @@ pub enum Msg {
     PageActivated(Device, u32, bool),
     ConfigChanged,
     DiscordChanged,
-    /// Navigation ; `None` = tous les FIP.
-    GoToPage(Option<Device>, String),
+    /// Nouvelles mesures système (une fois par seconde).
+    MetricsChanged,
+    /// Navigation. `deck` : id du deck visé, "all" pour tous, `None` = le FIP d'origine
+    /// (ou tous si l'action vient de l'interface).
+    GoToPage { origin: Option<Device>, deck: Option<String>, target: String },
+    /// Affiche le nom du deck en grand sur son FIP, pour le repérer.
+    Identify(String),
     ToggleSelectedUserMute(Option<Device>),
     Shutdown,
 }
@@ -62,6 +67,8 @@ pub struct EngineStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PanelInfo {
     pub id: String,
+    pub serial: String,
+    pub deck: String,
     pub page: usize,
 }
 
@@ -83,6 +90,11 @@ struct Panel {
     cur: u32,
     /// Pages de l'ancien anneau à retirer (une par tick, RemovePage est lent).
     to_remove: Vec<u32>,
+    /// Numéro de série du FIP et deck qui lui est associé.
+    serial: String,
+    deck: String,
+    /// Écran d'identification affiché jusqu'à cette échéance.
+    identify_until: Option<Instant>,
 }
 
 impl Panel {
@@ -98,6 +110,7 @@ struct Engine {
     initialized: bool,
     /// Changements Discord en attente : regroupés pour un seul rafraîchissement.
     discord_dirty: bool,
+    metrics_dirty: bool,
 }
 
 pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<()> {
@@ -105,7 +118,7 @@ pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<
         .name("flipdeck-engine".into())
         .spawn(move || {
             let renderer = Renderer::new(shared.paths.icons_dir.clone());
-            let mut e = Engine { shared, panels: HashMap::new(), renderer, initialized: false, discord_dirty: false };
+            let mut e = Engine { shared, panels: HashMap::new(), renderer, initialized: false, discord_dirty: false, metrics_dirty: false };
             e.init_driver();
             'outer: loop {
                 match rx.recv_timeout(Duration::from_millis(60)) {
@@ -121,11 +134,17 @@ pub fn spawn(shared: Arc<Shared>, rx: Receiver<Msg>) -> std::thread::JoinHandle<
                     e.handle(m);
                 }
                 e.flush_discord();
+                e.flush_metrics();
                 e.tick();
             }
             e.shutdown();
         })
         .expect("thread moteur")
+}
+
+/// Le deck d'un panneau (le premier si le sien n'existe plus).
+fn deck_of<'a>(cfg: &'a DeckConfig, id: &str) -> &'a Deck {
+    cfg.deck(id).unwrap_or(&cfg.decks[0])
 }
 
 impl Engine {
@@ -145,7 +164,11 @@ impl Engine {
     fn publish_status(&self) {
         let st = {
             let mut s = self.shared.status.write();
-            let mut panels: Vec<PanelInfo> = self.panels.iter().map(|(d, p)| PanelInfo { id: format!("{d:X}"), page: p.page }).collect();
+            let mut panels: Vec<PanelInfo> = self
+                .panels
+                .iter()
+                .map(|(d, p)| PanelInfo { id: format!("{d:X}"), serial: p.serial.clone(), deck: p.deck.clone(), page: p.page })
+                .collect();
             panels.sort_by(|a, b| a.id.cmp(&b.id));
             s.panels = panels;
             s.clone()
@@ -204,10 +227,23 @@ impl Engine {
             Msg::PageActivated(d, page, on) => self.on_page(d, page, on),
             Msg::ConfigChanged => {
                 self.renderer.clear_icons();
+                // Associations FIP ↔ deck : modifiées dans l'interface, ou deck supprimé.
+                let serials: Vec<(Device, String)> = self.panels.iter().map(|(d, p)| (*d, p.serial.clone())).collect();
+                for (d, serial) in serials {
+                    let id = crate::bind_deck(&self.shared, &serial);
+                    if let Some(p) = self.panels.get_mut(&d) {
+                        if p.deck != id {
+                            log::info!("FIP {serial} : deck {id}");
+                            p.deck = id;
+                            p.page = 0;
+                            p.selected = None;
+                        }
+                    }
+                }
                 let cfg = self.cfg();
-                let n = cfg.pages.len();
                 let capture = cfg.display.arrows_capture();
                 for (d, p) in self.panels.iter_mut() {
+                    let n = deck_of(&cfg, &p.deck).pages.len();
                     p.page = p.page.min(n.saturating_sub(1));
                     p.pressed = None;
                     if p.capture != capture {
@@ -230,13 +266,28 @@ impl Engine {
                 self.publish_status();
             }
             Msg::DiscordChanged => self.discord_dirty = true,
-            Msg::GoToPage(dev, target) => {
-                let ids: Vec<Device> = match dev {
-                    Some(d) => vec![d],
-                    None => self.panels.keys().copied().collect(),
+            Msg::MetricsChanged => self.metrics_dirty = true,
+            Msg::GoToPage { origin, deck, target } => {
+                let ids: Vec<Device> = match (deck.as_deref(), origin) {
+                    (Some("all"), _) | (None, None) => self.panels.keys().copied().collect(),
+                    (Some(id), _) => self.panels.iter().filter(|(_, p)| p.deck == id).map(|(d, _)| *d).collect(),
+                    (None, Some(d)) => vec![d],
                 };
                 for d in ids {
                     self.go_to(d, &target);
+                }
+            }
+            Msg::Identify(deck_id) => {
+                let cfg = self.cfg();
+                let ids: Vec<Device> = self.panels.iter().filter(|(_, p)| p.deck == deck_id).map(|(d, _)| *d).collect();
+                for d in ids {
+                    let Some(p) = self.panels.get_mut(&d) else { continue };
+                    let name = deck_of(&cfg, &p.deck).name.clone();
+                    let sub = format!("N° de série {}", p.serial);
+                    p.identify_until = Some(Instant::now() + Duration::from_millis(2500));
+                    let target = p.display_page();
+                    let pm = self.renderer.render_identify(&name, &sub, &cfg.display.accent);
+                    dout::set_image(d, target, &crate::render::to_fip_bgr(&pm));
                 }
             }
             Msg::ToggleSelectedUserMute(dev) => {
@@ -259,6 +310,8 @@ impl Engine {
             return;
         }
         let capture = self.cfg().display.arrows_capture();
+        let serial = dout::serial(d);
+        let deck = crate::bind_deck(&self.shared, &serial);
         if let Err(e) = dout::register(d).and_then(|_| add_pages(d, capture, BANKS[0])) {
             log::error!("Initialisation du FIP 0x{d:X} échouée : {e:#}");
             return;
@@ -277,9 +330,13 @@ impl Engine {
                 bank: BANKS[0],
                 cur: CENTER,
                 to_remove: vec![],
+                serial: serial.clone(),
+                deck: deck.clone(),
+                identify_until: None,
             },
         );
-        log::info!("FIP ajouté (0x{d:X})");
+        let name = self.cfg().deck(&deck).map(|d| d.name.clone()).unwrap_or_default();
+        log::info!("FIP ajouté (0x{d:X}, n° {serial}) : deck « {name} »");
         self.refresh(d, true);
         self.publish_status();
     }
@@ -292,11 +349,28 @@ impl Engine {
         let ids: Vec<Device> = self
             .panels
             .iter()
-            .filter(|(_, p)| cfg.pages.get(p.page).map_or(false, |pg| pg.kind == PageKind::Discord))
+            .filter(|(_, p)| deck_of(&cfg, &p.deck).pages.get(p.page).map_or(false, |pg| pg.kind == PageKind::Discord))
             .map(|(d, _)| *d)
             .collect();
         for d in ids {
             self.refresh(d, true);
+        }
+    }
+
+    /// Redessine les FIP dont la page affichée contient des informations système.
+    fn flush_metrics(&mut self) {
+        if !std::mem::take(&mut self.metrics_dirty) {
+            return;
+        }
+        let cfg = self.cfg();
+        let ids: Vec<Device> = self
+            .panels
+            .iter()
+            .filter(|(_, p)| deck_of(&cfg, &p.deck).pages.get(p.page).map_or(false, |pg| pg.buttons.iter().any(|b| b.metric.is_some())))
+            .map(|(d, _)| *d)
+            .collect();
+        for d in ids {
+            self.refresh(d, false);
         }
     }
 
@@ -331,7 +405,7 @@ impl Engine {
             return;
         }
 
-        let n = cfg.pages.len().max(1) as i64;
+        let n = deck_of(&cfg, &p.deck).pages.len().max(1) as i64;
         if p.active || p.reclaim_at.is_some() {
             // Flèche : on se déplace d'autant de pages que dans l'anneau.
             let mut delta = j as i64 - p.cur as i64;
@@ -392,13 +466,19 @@ impl Engine {
     /// et retrait progressif des anciens anneaux.
     fn tick(&mut self) {
         let now = Instant::now();
-        let n = self.cfg().pages.len().max(1);
-        let inverted = self.cfg().display.arrows == "pages-inverted";
+        let cfg = self.cfg();
+        let inverted = cfg.display.arrows == "pages-inverted";
         let mut due = vec![];
+        let mut identified = vec![];
         for (d, p) in self.panels.iter_mut() {
             if let Some(pg) = p.to_remove.pop() {
                 dout::remove_page(*d, pg);
             }
+            if p.identify_until.map_or(false, |t| now >= t) {
+                p.identify_until = None;
+                identified.push(*d);
+            }
+            let n = deck_of(&cfg, &p.deck).pages.len().max(1);
             if !p.capture || p.active {
                 continue;
             }
@@ -415,6 +495,9 @@ impl Engine {
                 p.page = (p.page.min(n - 1) as i64 + step).rem_euclid(n as i64) as usize;
                 due.push(*d);
             }
+        }
+        for d in identified {
+            self.refresh(d, true);
         }
         for d in due {
             log::debug!("FIP 0x{d:X} : page étrangère, FlipDeck reprend la main");
@@ -434,8 +517,9 @@ impl Engine {
         }
         let pressed = changed & buttons;
         let released = changed & !buttons;
-        let page_idx = p.page.min(cfg.pages.len() - 1);
-        let page = cfg.pages[page_idx].clone();
+        let deck = deck_of(&cfg, &p.deck);
+        let page_idx = p.page.min(deck.pages.len() - 1);
+        let page = deck.pages[page_idx].clone();
 
         if page.kind == PageKind::Discord {
             let step = cfg.discord.volume_step.max(1);
@@ -452,7 +536,7 @@ impl Engine {
                 self.adjust_volume(d, -step);
             }
         } else {
-            let k = &cfg.knobs;
+            let k = &deck.knobs;
             for (mask, act) in [(RIGHT_CW, &k.right.clockwise), (RIGHT_CCW, &k.right.counter_clockwise), (LEFT_CW, &k.left.clockwise), (LEFT_CCW, &k.left.counter_clockwise)] {
                 if pressed & mask != 0 {
                     if let Some(a) = act {
@@ -503,7 +587,7 @@ impl Engine {
     fn go_to(&mut self, d: Device, target: &str) {
         let cfg = self.cfg();
         let Some(p) = self.panels.get_mut(&d) else { return };
-        let idx = cfg.resolve_page(p.page, target);
+        let idx = deck_of(&cfg, &p.deck).resolve_page(p.page, target);
         if idx == p.page {
             return;
         }
@@ -549,9 +633,11 @@ impl Engine {
     fn frame(&mut self, d: Device) -> Option<(Vec<u8>, [bool; ROWS])> {
         let cfg = self.cfg();
         let snap = self.shared.discord.snapshot();
+        let metrics = self.shared.metrics.read().clone();
         let p = self.panels.get_mut(&d)?;
-        let page_idx = p.page.min(cfg.pages.len() - 1);
-        let page = &cfg.pages[page_idx];
+        let deck = deck_of(&cfg, &p.deck);
+        let page_idx = p.page.min(deck.pages.len() - 1);
+        let page = &deck.pages[page_idx];
         if page.kind == PageKind::Discord && snap.index_of(p.selected.as_deref()).is_none() {
             p.selected = snap.members.first().map(|m| m.id.clone());
         }
@@ -559,11 +645,13 @@ impl Engine {
         let pressed = p.pressed;
         let (pm, layout) = self.renderer.render(&Frame {
             cfg: &cfg,
+            deck,
             page_index: page_idx,
             pressed_row: pressed,
             discord: &snap,
             selected_member: selected.as_deref(),
             highlight_row: None,
+            metrics: &metrics,
         });
         let mut leds = [false; ROWS];
         for (row, led) in leds.iter_mut().enumerate() {
@@ -574,7 +662,8 @@ impl Engine {
 
     fn refresh(&mut self, d: Device, leds: bool) {
         let Some(p) = self.panels.get(&d) else { return };
-        if !p.active {
+        // Pendant l'écran d'identification, on ne redessine pas par-dessus.
+        if !p.active || p.identify_until.is_some() {
             return;
         }
         let target = p.display_page();
@@ -615,8 +704,8 @@ fn remove_pages(d: Device, capture: bool, bank: u32) {
 /// Exécute une action. `panel` = FIP à l'origine (None : depuis l'interface).
 pub fn run_action(shared: &Arc<Shared>, action: &Action, panel: Option<Device>) {
     match action {
-        Action::Page { target } => {
-            let _ = shared.tx.send(Msg::GoToPage(panel, target.clone()));
+        Action::Page { target, deck } => {
+            let _ = shared.tx.send(Msg::GoToPage { origin: panel, deck: deck.clone(), target: target.clone() });
         }
         Action::Discord { command } => match command.to_lowercase().as_str() {
             "mute" => shared.discord.toggle_self_mute(),
