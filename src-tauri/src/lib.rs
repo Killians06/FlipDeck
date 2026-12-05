@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
 
 pub struct Paths {
     pub dir: PathBuf,
@@ -303,12 +303,26 @@ fn discord_reset_auth(s: S) {
 
 // ───────────────────────── Application ─────────────────────────
 
+/// Affiche la fenêtre principale, en la recréant si elle a été fermée.
+/// Fermer la fenêtre la détruit (le moteur du FIP continue de tourner) : on évite ainsi
+/// les fenêtres cachées puis réaffichées, que Windows/WebView2 gère mal (fenêtre figée).
 fn show_main(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
+    let w = match app.get_webview_window("main") {
+        Some(w) => w,
+        None => {
+            let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else { return };
+            match tauri::WebviewWindowBuilder::from_config(app, &cfg).and_then(|b| b.build()) {
+                Ok(w) => w,
+                Err(e) => {
+                    log::error!("Impossible d'ouvrir la fenêtre : {e}");
+                    return;
+                }
+            }
+        }
+    };
+    let _ = w.unminimize();
+    let _ = w.show();
+    let _ = w.set_focus();
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -422,17 +436,15 @@ pub fn run() {
             watch_config(&shared);
             build_tray(app)?;
 
-            if !minimized {
+            if minimized {
+                // Démarrage avec Windows : pas de fenêtre, seulement l'icône de notification.
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.destroy();
+                }
+            } else {
                 show_main(app.handle());
             }
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            // Fermer la fenêtre la cache : FlipDeck continue dans la zone de notification.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-            }
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -455,6 +467,13 @@ pub fn run() {
             discord_toggle_user_mute,
             discord_toggle,
         ])
-        .run(tauri::generate_context!())
-        .expect("erreur au lancement de FlipDeck");
+        .build(tauri::generate_context!())
+        .expect("erreur au lancement de FlipDeck")
+        .run(|_app, event| {
+            // Fermer la fenêtre ne quitte pas FlipDeck : il reste dans la zone de notification.
+            // Seul « Quitter » (app.exit, avec un code) arrête l'application.
+            if let RunEvent::ExitRequested { code: None, api, .. } = event {
+                api.prevent_exit();
+            }
+        });
 }

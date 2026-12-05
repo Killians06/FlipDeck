@@ -75,7 +75,7 @@
       <button class="grid w-11 place-items-center text-ink-400 hover:bg-white/6 hover:text-ink-100" title="Agrandir" onclick={async () => (await win()).toggleMaximize()}>
         <Square size={12} />
       </button>
-      <button class="grid w-11 place-items-center text-ink-400 hover:bg-[#e81123] hover:text-white" title="Fermer (FlipDeck reste dans la zone de notification)" onclick={async () => (await win()).hide()}>
+      <button class="grid w-11 place-items-center text-ink-400 hover:bg-[#e81123] hover:text-white" title="Fermer (FlipDeck reste dans la zone de notification)" onclick={async () => (await win()).close()}>
         <X size={16} />
       </button>
     </div>
